@@ -1,6 +1,6 @@
-/// Apache Parquet reading and writing. The writer can emit uncompressed, Snappy, gzip, or
-/// zstd pages, and nested LIST columns. The reader accepts PLAIN and dictionary pages,
-/// those codecs, definition and repetition levels, and nested list schemas.
+/// Apache Parquet reading and writing. The writer can emit uncompressed, Snappy, gzip, LZO,
+/// LZ4, zstd, or LZ4_RAW pages, and nested LIST and MAP columns. The reader accepts PLAIN
+/// and dictionary pages, those codecs, definition and repetition levels, and nested schemas.
 namespace df
 
 priv const PAR1: [u8; 4] = [80, 65, 82, 49]
@@ -22,10 +22,11 @@ priv struct PQCol {
     max_rep: u64,
     dict_offset: u64,
     nested: bool,
+    map_role: i64,
 }
 
 priv fn blank_col() -> PQCol {
-    PQCol { name: "", kind: .Bytes, optional: false, offset: 0, size: 0, n: 0, dtype: "", extra: "", codec: 0, max_def: 0, max_rep: 0, dict_offset: 0, nested: false }
+    PQCol { name: "", kind: .Bytes, optional: false, offset: 0, size: 0, n: 0, dtype: "", extra: "", codec: 0, max_def: 0, max_rep: 0, dict_offset: 0, nested: false, map_role: 0 }
 }
 
 /// Writes a one-row-group uncompressed Parquet file.
@@ -40,6 +41,31 @@ pub fn Frame.to_parquet_codec(f: Frame, codec: str) -> Vec<u8> fails { Error } {
     for b in PAR1 { out.push(b) }
     let chunks: Vec<PQCol> = []
     for i in 0..f.cols.len() {
+        if f.cols[i] is .Map(_) {
+            let nvals = map_value_count(f.cols[i])
+            for role in 1..3 {
+                let page = write_map_page(f.cols[i], code, role)?
+                let offset = out.len()
+                for b in page { out.push(b) }
+                chunks.push(PQCol {
+                    name: f.names[i].clone(),
+                    kind: .Bytes,
+                    optional: true,
+                    offset,
+                    size: page.len(),
+                    n: nvals,
+                    dtype: "struct",
+                    extra: "",
+                    codec: code,
+                    max_def: if role == 1 { 2 } else { 3 },
+                    max_rep: 1,
+                    dict_offset: 0,
+                    nested: true,
+                    map_role: role.to_i64(),
+                })
+            }
+            continue
+        }
         let nested = f.cols[i] is .List(_)
         let page = write_page(f.cols[i], code)?
         let offset = out.len()
@@ -58,6 +84,7 @@ pub fn Frame.to_parquet_codec(f: Frame, codec: str) -> Vec<u8> fails { Error } {
             max_rep: if nested { 1 } else { 0 },
             dict_offset: 0,
             nested,
+            map_role: 0,
         })
     }
     let footer = write_footer(f.rows, chunks)
@@ -77,6 +104,15 @@ priv fn list_value_count(c: Column) -> u64 {
     }
     n
 }
+priv fn map_value_count(c: Column) -> u64 {
+    let .Map(v) = c else { return c.len() }
+    let n: u64 = 0
+    for cell in v {
+        if cell is .Some(items) { if items.is_empty() { n = n + 1 } else { n = n + items.len() } }
+        else { n = n + 1 }
+    }
+    n
+}
 
 /// Reads a Parquet file, including compressed, dictionary, and nested list columns.
 pub fn read_parquet(data: [u8]) -> Frame fails { Error } {
@@ -87,7 +123,18 @@ pub fn read_parquet(data: [u8]) -> Frame fails { Error } {
     let start = data.len() - 8 - flen
     let meta = read_footer(data[start..start + flen])?
     let out = Frame.new()
-    for col in meta.1 { append(mut out, col.name.clone(), read_page(data, col)?)? }
+    let i: u64 = 0
+    while i < meta.1.len() {
+        let col = meta.1[i]
+        if col.map_role == 1 {
+            if i + 1 >= meta.1.len() || meta.1[i + 1].map_role != 2 { fail Error.BadArgument { name: "parquet" } }
+            append(mut out, col.name.clone(), read_map(data, col, meta.1[i + 1])?)?
+            i = i + 2
+        } else {
+            append(mut out, col.name.clone(), read_page(data, col)?)?
+            i = i + 1
+        }
+    }
     out.rows = meta.0
     move out
 }
@@ -154,7 +201,51 @@ priv fn write_page(c: Column, codec: i64) -> Vec<u8> fails { Error } {
     put_field_i32(mut page, 3, packed.len().to_i64())
     page.push(12)
     put_varint(mut page, zigzag(5))
-    put_field_i32(mut page, 1, nvals.to_i64())
+        put_field_i32(mut page, 1, nvals.to_i64())
+    put_field_i32(mut page, 2, 0)
+    put_field_i32(mut page, 3, 3)
+    put_field_i32(mut page, 4, 3)
+    page.push(0)
+    page.push(0)
+    for b in packed { page.push(b) }
+    move page
+}
+
+priv fn write_map_page(c: Column, codec: i64, role: u64) -> Vec<u8> fails { Error } {
+    let .Map(v) = c else { fail Error.BadType { name: c.dtype() } }
+    let reps: Vec<u64> = []
+    let defs: Vec<u64> = []
+    let items: Vec<str> = []
+    let max_def: u64 = if role == 1 { 2 } else { 3 }
+    for cell in v {
+        if cell is .Some(pairs) {
+            if pairs.is_empty() { reps.push(0); defs.push(1); continue }
+            for k in 0..pairs.len() {
+                reps.push(if k == 0 { 0 } else { 1 })
+                defs.push(max_def)
+                items.push(if role == 1 { pairs[k].0.clone() } else { pairs[k].1.clone() })
+            }
+        } else {
+            reps.push(0)
+            defs.push(0)
+        }
+    }
+    let body: Vec<u8> = []
+    put_levels(mut body, reps, 1)
+    put_levels(mut body, defs, max_def)
+    for s in items {
+        let b: [u8] = s
+        put_u32(mut body, b.len())
+        for x in b { body.push(x) }
+    }
+    let packed = pq_compress(codec, body)?
+    let page: Vec<u8> = []
+    put_field_i32(mut page, 1, 0)
+    put_field_i32(mut page, 2, body.len().to_i64())
+    put_field_i32(mut page, 3, packed.len().to_i64())
+    page.push(12)
+    put_varint(mut page, zigzag(5))
+    put_field_i32(mut page, 1, reps.len().to_i64())
     put_field_i32(mut page, 2, 0)
     put_field_i32(mut page, 3, 3)
     put_field_i32(mut page, 4, 3)
@@ -234,12 +325,20 @@ priv fn write_footer(rows: u64, chunks: [PQCol]) -> Vec<u8> {
     let out: Vec<u8> = []
     put_field_i32(mut out, 1, 1)
     let schema_elems: u64 = 1
-    for ch in chunks { schema_elems = schema_elems + if ch.nested { 3 } else { 1 } }
+    let tops: u64 = 0
+    for ch in chunks {
+        if ch.map_role == 2 { continue }
+        tops = tops + 1
+        schema_elems = schema_elems + if ch.map_role == 1 { 4 } else if ch.nested { 3 } else { 1 }
+    }
     out.push(0x19)
     put_list_head(mut out, schema_elems, 12)
-    put_schema_root(mut out, chunks.len())
+    put_schema_root(mut out, tops)
     for ch in chunks {
-        if ch.nested { put_schema_list(mut out, ch) } else { put_schema_leaf(mut out, ch) }
+        if ch.map_role == 2 { continue }
+        if ch.map_role == 1 { put_schema_map(mut out, ch) }
+        else if ch.nested { put_schema_list(mut out, ch) }
+        else { put_schema_leaf(mut out, ch) }
     }
     put_field_i64(mut out, 3, rows.to_i64())
     out.push(0x19)
@@ -275,6 +374,26 @@ priv fn put_schema_leaf(mut out: Vec<u8>, ch: PQCol) {
     put_field_str(mut out, 4, ch.name)
     out.push(0)
 }
+priv fn put_schema_map(mut out: Vec<u8>, ch: PQCol) {
+    put_field_i32(mut out, 3, 1)
+    put_field_str(mut out, 4, ch.name)
+    put_field_i32(mut out, 5, 1)
+    put_field_i32(mut out, 6, 1)
+    out.push(0)
+    put_field_i32(mut out, 3, 2)
+    put_field_str(mut out, 4, "key_value")
+    put_field_i32(mut out, 5, 2)
+    put_field_i32(mut out, 6, 2)
+    out.push(0)
+    put_field_i32(mut out, 1, 6)
+    put_field_i32(mut out, 3, 0)
+    put_field_str(mut out, 4, "key")
+    out.push(0)
+    put_field_i32(mut out, 1, 6)
+    put_field_i32(mut out, 3, 1)
+    put_field_str(mut out, 4, "value")
+    out.push(0)
+}
 priv fn put_schema_list(mut out: Vec<u8>, ch: PQCol) {
     put_field_i32(mut out, 3, 1)
     put_field_str(mut out, 4, ch.name)
@@ -301,6 +420,11 @@ priv fn put_row_group(mut out: Vec<u8>, rows: u64, chunks: [PQCol]) {
     put_field_i64(mut out, 3, rows.to_i64())
     out.push(0)
 }
+priv fn put_path_part(mut out: Vec<u8>, s: str) {
+    let nb: [u8] = s
+    put_varint(mut out, nb.len())
+    for x in nb { out.push(x) }
+}
 priv fn put_column_chunk(mut out: Vec<u8>, ch: PQCol) {
     put_field_i64(mut out, 2, ch.offset.to_i64())
     out.push(12)
@@ -311,10 +435,20 @@ priv fn put_column_chunk(mut out: Vec<u8>, ch: PQCol) {
     put_varint(mut out, zigzag(0))
     put_varint(mut out, zigzag(3))
     out.push(0x19)
-    put_list_head(mut out, 1, 8)
-    put_varint(mut out, ch.name.len())
-    let nb: [u8] = ch.name
-    for x in nb { out.push(x) }
+    if ch.map_role != 0 {
+        put_list_head(mut out, 3, 8)
+        put_path_part(mut out, ch.name)
+        put_path_part(mut out, "key_value")
+        put_path_part(mut out, if ch.map_role == 1 { "key" } else { "value" })
+    } else if ch.nested {
+        put_list_head(mut out, 3, 8)
+        put_path_part(mut out, ch.name)
+        put_path_part(mut out, "list")
+        put_path_part(mut out, "element")
+    } else {
+        put_list_head(mut out, 1, 8)
+        put_path_part(mut out, ch.name)
+    }
     put_field_i32(mut out, 4, ch.codec)
     put_field_i64(mut out, 5, ch.n.to_i64())
     put_field_i64(mut out, 6, ch.size.to_i64())
@@ -349,7 +483,9 @@ priv fn read_footer(b: [u8]) -> (u64, Vec<PQCol>) fails { Error } {
             cols[i].nested = schema[i].nested
             if cols[i].name.is_empty() { cols[i].name = schema[i].name.clone() }
             if schema[i].kind != .I64 || cols[i].kind == .I64 { cols[i].kind = schema[i].kind }
-            if schema[i].nested { cols[i].name = schema[i].name.clone(); cols[i].dtype = "list" }
+            cols[i].map_role = schema[i].map_role
+            if schema[i].map_role != 0 { cols[i].name = schema[i].name.clone(); cols[i].dtype = "struct"; cols[i].nested = true }
+            else if schema[i].nested { cols[i].name = schema[i].name.clone(); cols[i].dtype = "list" }
         }
         if dtypes.lookup(cols[i].name) is .Some(d) { cols[i].dtype = d.clone() }
         if extras.lookup(cols[i].name) is .Some(e) { cols[i].extra = e.clone() }
@@ -386,19 +522,20 @@ priv fn read_schema(mut c: Cur) -> Vec<PQCol> fails { Error } {
     let out: Vec<PQCol> = []
     let at: u64 = 1
     while at < elems.len() {
-        let (next, cols) = schema_columns(elems, at, "", 0, 0)?
+        let (next, cols) = schema_columns(elems, at, "", 0, 0, "")?
         for col in cols { out.push(col.clone()) }
         at = next
     }
     move out
 }
 
-priv fn schema_columns(elems: [SchemaEl], at: u64, prefix: str, def: u64, rep: u64) -> (u64, Vec<PQCol>) fails { Error } {
+priv fn schema_columns(elems: [SchemaEl], at: u64, prefix: str, def: u64, rep: u64, map_name: str) -> (u64, Vec<PQCol>) fails { Error } {
     if at >= elems.len() { fail Error.BadArgument { name: "parquet" } }
     let el = elems[at]
     let d = def + if el.repetition == 0 { 0 } else { 1 }
     let r = rep + if el.repetition == 2 { 1 } else { 0 }
     let path = if prefix.is_empty() { el.name.clone() } else { "$prefix.${el.name}" }
+    let inside = if el.converted == 1 || (el.children > 0 && el.name != "list" && el.name != "key_value" && prefix.is_empty() && el.converted != 3 && has_key_value(elems, at)) { path.clone() } else { map_name.clone() }
     if el.children <= 0 {
         let col = blank_col()
         col.name = if prefix.is_empty() { el.name.clone() } else { prefix.clone() }
@@ -407,7 +544,11 @@ priv fn schema_columns(elems: [SchemaEl], at: u64, prefix: str, def: u64, rep: u
         col.max_def = d
         col.max_rep = r
         col.nested = r > 0
-        if col.nested {
+        if !map_name.is_empty() {
+            col.map_role = if el.name == "key" { 1 } else { 2 }
+            col.name = map_name.clone()
+            col.nested = true
+        } else if col.nested {
             col.name = prefix.clone()
             let .Some(dot) = (try { .Some(prefix.find(".")?) } catch { NotFound { .. } => .None }) else { return (at + 1, [col]) }
             col.name = prefix[0..dot].clone()
@@ -417,11 +558,14 @@ priv fn schema_columns(elems: [SchemaEl], at: u64, prefix: str, def: u64, rep: u
     let out: Vec<PQCol> = []
     let i = at + 1
     for _ in 0..el.children {
-        let (next, cols) = schema_columns(elems, i, path, d, r)?
+        let (next, cols) = schema_columns(elems, i, path, d, r, inside)?
         for col in cols { out.push(col.clone()) }
         i = next
     }
     (i, move out)
+}
+priv fn has_key_value(elems: [SchemaEl], at: u64) -> bool {
+    at + 1 < elems.len() && elems[at + 1].name == "key_value"
 }
 priv fn read_kv(mut c: Cur, mut dtypes: Map<str, str>, mut extras: Map<str, str>) fails { Error } {
     let saved = c.last
@@ -583,8 +727,81 @@ priv fn read_page(data: [u8], col: PQCol) -> Column fails { Error } {
         values_got = values_got + nvals
         let _ = rows_needed
     }
+    if col.map_role != 0 { return Column.Str(move words) }
     if col.nested { return nest_list(words, defs_all, reps_all, col.max_def)? }
     column_from_pages(col, ints, floats, words, bools, defs_all)?
+}
+
+priv fn read_map(data: [u8], keys: PQCol, vals: PQCol) -> Column fails { Error } {
+    let k = read_leaf_words(data, keys)?
+    let v = read_leaf_words(data, vals)?
+    nest_map(k.0, v.0, k.1, k.2, keys.max_def, vals.max_def)?
+}
+priv fn read_leaf_words(data: [u8], col: PQCol) -> (Vec<Option<str>>, Vec<u64>, Vec<u64>) fails { Error } {
+    let page = read_page(data, col)?
+    let .Str(words) = page else { fail Error.BadArgument { name: "parquet" } }
+    // Levels are recovered from a second pass through the same pages.
+    let levels = read_page_levels(data, col)?
+    (move words, levels.0, levels.1)
+}
+priv fn read_page_levels(data: [u8], col: PQCol) -> (Vec<u64>, Vec<u64>) fails { Error } {
+    let start = if col.dict_offset > 0 && col.dict_offset < col.offset { col.dict_offset } else { col.offset }
+    let end = if col.size > 0 && col.offset + col.size <= data.len() { col.offset + col.size } else { data.len() }
+    let pos = start
+    let defs_all: Vec<u64> = []
+    let reps_all: Vec<u64> = []
+    let values_got: u64 = 0
+    while pos < end && values_got < col.n {
+        let cur = Cur { b: data, i: pos, last: 0 }
+        let (ptype, raw, packed, body_at, _, nvals) = parse_page(mut cur)?
+        if body_at + packed > data.len() { fail Error.BadArgument { name: "parquet" } }
+        let body = pq_decompress(col.codec, data[body_at..body_at + packed], raw)?
+        pos = body_at + packed
+        if ptype == 2 { continue }
+        if ptype != 0 && ptype != 3 { continue }
+        let at: u64 = 0
+        let reps: Vec<u64> = [0 for _ in 0..nvals]
+        let defs: Vec<u64> = [if col.max_def == 0 { 0 } else { col.max_def } for _ in 0..nvals]
+        if col.max_rep > 0 {
+            if body.len() < 4 { fail Error.BadArgument { name: "parquet" } }
+            let nenc = get_u32(body, 0)
+            if 4 + nenc > body.len() { fail Error.BadArgument { name: "parquet" } }
+            reps = read_levels(body[4..4 + nenc], nvals, col.max_rep)?
+            at = 4 + nenc
+        }
+        if col.max_def > 0 {
+            if body.len() < at + 4 { fail Error.BadArgument { name: "parquet" } }
+            let nenc = get_u32(body, at)
+            if at + 4 + nenc > body.len() { fail Error.BadArgument { name: "parquet" } }
+            defs = read_levels(body[at + 4..at + 4 + nenc], nvals, col.max_def)?
+        }
+        for d in defs { defs_all.push(d) }
+        for r in reps { reps_all.push(r) }
+        values_got = values_got + nvals
+    }
+    (move defs_all, move reps_all)
+}
+priv fn nest_map(keys: [Option<str>], vals: [Option<str>], defs: [u64], reps: [u64], key_max: u64, val_max: u64) -> Column fails { Error } {
+    let out: Vec<Option<Vec<(str, str)>>> = []
+    let cur: Vec<(str, str)> = []
+    let started = false
+    let row_null = false
+    for i in 0..defs.len() {
+        if i == 0 || (i < reps.len() && reps[i] == 0) {
+            if started { out.push(if row_null { Option.None } else { Option.Some(cur.clone()) }) }
+            cur = []
+            started = true
+            row_null = defs[i] == 0
+        }
+        if defs[i] >= key_max && i < keys.len() {
+            let key = if keys[i] is .Some(s) { s.clone() } else { "" }
+            let val = if i < vals.len() && vals[i] is .Some(s) { s.clone() } else { "" }
+            cur.push((move key, move val))
+        }
+    }
+    if started { out.push(if row_null { Option.None } else { Option.Some(cur.clone()) }) }
+    let _ = val_max
+    Column.Map(move out)
 }
 
 priv fn parse_page(mut c: Cur) -> (i64, u64, u64, u64, i64, u64) fails { Error } {

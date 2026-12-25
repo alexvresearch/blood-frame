@@ -8,7 +8,7 @@ mit license is in license
 
 Tables keep a row index: the default `RangeIndex`, a labelled `Index`, or a `MultiIndex`. Column names may have more than one level. Columns include timezone-aware timestamps, categories, nested lists, and nested records.
 
-`to_parquet` writes uncompressed PLAIN Parquet. `to_parquet_codec` can write Snappy, gzip, LZO, LZ4, zstd, or LZ4_RAW. `read_parquet` reads those codecs, dictionary pages, and nested LIST columns. `to_excel` writes a one-sheet `.xlsx` workbook with Excel date serials. `read_excel` and `read_excel_sheet` read stored or deflated workbooks, extra sheets, and date-formatted cells.
+`to_parquet` writes uncompressed PLAIN Parquet. `to_parquet_codec` can write Snappy, gzip, LZO, LZ4, zstd, or LZ4_RAW. `read_parquet` reads those codecs, dictionary pages, and nested LIST and MAP columns. `to_excel` writes a one-sheet `.xlsx` workbook with Excel date serials. `read_excel` and `read_excel_sheet` read stored or deflated workbooks, extra sheets, and date-formatted cells.
 
 Inner, left, and right merges use a hash join. `drop_duplicates` on one `int64` column uses a hash set. `filter` gathers kept rows in one pass.
 

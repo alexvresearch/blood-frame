@@ -144,6 +144,18 @@ test "parquet codecs and nested lists round trip" {
     }
 }
 
+test "parquet nested maps round trip" {
+    let f = Frame.new()
+        .with("id", .I64([1, 2, 3]))?
+        .with("info", map_column([.Some([("city", "Oslo"), ("n", "3")]), .None, .Some([])]))?
+    let pq = read_parquet(f.to_parquet())?
+    let .Map(info) = pq.column("info")? else { return }
+    assert info[0] == .Some([("city", "Oslo"), ("n", "3")])
+    assert info[1].is_none()
+    assert info[2] == .Some([])
+    assert pq.column("info")?.map_get("city")? == Column.Str([.Some("Oslo"), .None, .None])
+}
+
 test "excel dates sheets and nested json" {
     let t = timestamp(2024, 1, 15, 0, 0, 0) ?? 0
     let f = Frame.new().with("when", Column.Time([t, NAT]))?.with("n", .I64([1, 2]))?
