@@ -159,12 +159,22 @@ test "parquet nested maps round trip" {
 test "excel dates sheets and nested json" {
     let t = timestamp(2024, 1, 15, 0, 0, 0) ?? 0
     let f = Frame.new().with("when", Column.Time([t, NAT]))?.with("n", .I64([1, 2]))?
-    let xl = f.to_excel()
+    let xl = f.clone().to_excel()
     assert excel_sheet_names(xl)? == ["Sheet1"]
     let back = read_excel_sheet(xl, "Sheet1")?
     assert back.column("when")? == Column.Time([t, NAT])
     assert back.column("n")? == Column.I64([1, 2])
     assert excel_serial_to_time(time_to_excel_serial(t)) == t
+    let two = to_excel_sheets([("One", f.clone()), ("Two", Frame.new().with("b", .I64([2]))?)])
+    assert excel_sheet_names(two)? == ["One", "Two"]
+    assert read_excel_sheet(two, "Two")?.column("b")? == Column.I64([2])
+    let only_n = read_excel_opts(xl, "Sheet1", 0, true, ["n"])?
+    assert only_n.names() == ["n"] && only_n.column("n")? == Column.I64([1, 2])
+    let body = read_excel_opts(xl, "Sheet1", 1, false, NO_NAMES)?
+    assert body.rows() == 2
+    let nohead = read_excel_opts(f.to_excel_opts(false, false), "", 0, false, NO_NAMES)?
+    assert nohead.names() == ["Unnamed: 0", "Unnamed: 1"]
+    assert nohead.rows() == 2
     let nested = read_json_nested("[{\"a\":1,\"tags\":[\"x\",{\"k\":2}]},{\"a\":2,\"tags\":null}]")?
     assert nested.column("tags")?.dtype() == "list"
     let js = nested.to_json()

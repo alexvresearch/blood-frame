@@ -2,16 +2,25 @@
 namespace df
 
 /// Writes a one-sheet `.xlsx` workbook. Times are Excel date serials.
-pub fn Frame.to_excel(f: Frame) -> Vec<u8> {
-    let sheet = sheet_xml(f)
+pub fn Frame.to_excel(f: Frame) -> Vec<u8> { f.to_excel_opts(true, false) }
+
+/// Writes one sheet. `header` writes column names; `index` writes row labels in column A.
+pub fn Frame.to_excel_opts(f: Frame, header: bool = true, index: bool = false) -> Vec<u8> {
+    to_excel_sheets([("Sheet1", f.clone())], header, index)
+}
+
+/// Writes several named sheets into one workbook.
+pub fn to_excel_sheets(sheets: [(str, Frame)], header: bool = true, index: bool = false) -> Vec<u8> {
     let files: Vec<(str, Vec<u8>)> = [
-        ("[Content_Types].xml", utf8(content_types())),
+        ("[Content_Types].xml", utf8(content_types_n(sheets.len()))),
         ("_rels/.rels", utf8(rels_root())),
-        ("xl/workbook.xml", utf8(workbook_xml())),
-        ("xl/_rels/workbook.xml.rels", utf8(workbook_rels())),
+        ("xl/workbook.xml", utf8(workbook_xml_n(sheets))),
+        ("xl/_rels/workbook.xml.rels", utf8(workbook_rels_n(sheets.len()))),
         ("xl/styles.xml", utf8(styles_xml())),
-        ("xl/worksheets/sheet1.xml", utf8(sheet)),
     ]
+    for i in 0..sheets.len() {
+        files.push(("xl/worksheets/sheet${i + 1}.xml", utf8(sheet_xml(sheets[i].1, header, index))))
+    }
     zip_store(files)
 }
 
@@ -26,6 +35,12 @@ pub fn excel_sheet_names(data: [u8]) -> Vec<str> fails { Error } {
 
 /// Reads one worksheet by name. An empty name reads the first sheet.
 pub fn read_excel_sheet(data: [u8], sheet: str) -> Frame fails { Error } {
+    read_excel_opts(data, sheet, 0, true, NO_NAMES)?
+}
+
+/// Reads a sheet after skipping `skiprows` rows. Without `header`, columns are `Unnamed`.
+/// `usecols` keeps only those names, in that order.
+pub fn read_excel_opts(data: [u8], sheet: str, skiprows: u64 = 0, header: bool = true, usecols: [str] = NO_NAMES) -> Frame fails { Error } {
     let files = zip_read(data)?
     let names = workbook_sheets(files)?
     let want = if sheet.is_empty() { if names.is_empty() { "Sheet1" } else { names[0].clone() } } else { sheet.clone() }
@@ -39,7 +54,8 @@ pub fn read_excel_sheet(data: [u8], sheet: str) -> Frame fails { Error } {
         parse_date_styles(try { std.text.from_utf8_slice(st)? } catch { std.Malformed { .. } => "" })
     } else { [] }
     let date1904 = workbook_date1904(files)
-    sheet_to_frame(xml, shared, styles, date1904)?
+    let f = sheet_to_frame(xml, shared, styles, date1904, skiprows, header)?
+    if usecols.is_empty() { f } else { f.select(usecols)? }
 }
 
 /// Excel serial day to microseconds since 1970. The 1900 system uses the 1899-12-30 origin.
@@ -55,44 +71,64 @@ pub fn time_to_excel_serial(t: i64, date1904: bool = false) -> f64 {
 }
 
 priv fn utf8(s: str) -> Vec<u8> { let b: [u8] = s; [x for x in b] }
-priv fn content_types() -> str {
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>"
+priv fn content_types_n(n: u64) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>"
+    for i in 0..n { out.push("<Override PartName=\"/xl/worksheets/sheet${i + 1}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>") }
+    out.push("</Types>")
+    move out
 }
 priv fn rels_root() -> str {
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
 }
-priv fn workbook_xml() -> str {
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
+priv fn workbook_xml_n(sheets: [(str, Frame)]) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>"
+    for i in 0..sheets.len() { out.push("<sheet name=\"${xml_esc(sheets[i].0)}\" sheetId=\"${i + 1}\" r:id=\"rId${i + 1}\"/>") }
+    out.push("</sheets></workbook>")
+    move out
 }
-priv fn workbook_rels() -> str {
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>"
+priv fn workbook_rels_n(n: u64) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+    for i in 0..n { out.push("<Relationship Id=\"rId${i + 1}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet${i + 1}.xml\"/>") }
+    out.push("<Relationship Id=\"rId${n + 1}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>")
+    move out
 }
 priv fn styles_xml() -> str {
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"1\"><fill><patternFill patternType=\"none\"/></fill></fills><borders count=\"1\"><border/></borders><cellStyleXfs count=\"1\"><xf/></cellStyleXfs><cellXfs count=\"2\"><xf numFmtId=\"0\"/><xf numFmtId=\"22\" applyNumberFormat=\"1\"/></cellXfs></styleSheet>"
 }
 
-priv fn sheet_xml(f: Frame) -> str {
+priv fn sheet_xml(f: Frame, header: bool, index: bool) -> str {
     let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>"
-    out.push("<row r=\"1\">")
-    for i in 0..f.names.len() { put_cell(mut out, 1, i, f.names[i], true) }
-    out.push("</row>")
-    for r in 0..f.rows {
-        let excel_row = r + 2
+    let excel_row: u64 = 1
+    let shift: u64 = if index { 1 } else { 0 }
+    if header {
         out.push("<row r=\"$excel_row\">")
+        if index { put_cell(mut out, excel_row, 0, "", true) }
+        for i in 0..f.names.len() { put_cell(mut out, excel_row, i + shift, f.names[i], true) }
+        out.push("</row>")
+        excel_row = excel_row + 1
+    }
+    for r in 0..f.rows {
+        out.push("<row r=\"$excel_row\">")
+        if index { put_cell(mut out, excel_row, 0, try { f.index_at(r)? } catch { _ => "$r" }, true) }
         for c in 0..f.cols.len() {
             if missing_at(f.cols[c], r) { continue }
             if f.cols[c] is .Time(v) {
-                put_date_cell(mut out, excel_row, c, time_to_excel_serial(v[r]))
+                put_date_cell(mut out, excel_row, c + shift, time_to_excel_serial(v[r]))
                 continue
             }
             if f.cols[c] is .Tz(z) {
-                put_date_cell(mut out, excel_row, c, time_to_excel_serial(z.utc[r] + zone_offset_us(z.zone, z.utc[r])))
+                put_date_cell(mut out, excel_row, c + shift, time_to_excel_serial(z.utc[r] + zone_offset_us(z.zone, z.utc[r])))
                 continue
             }
-            let numeric = f.cols[c] is .F64(_) || f.cols[c] is .I64(_) || f.cols[c] is .Bool(_)
-            put_cell(mut out, excel_row, c, if f.cols[c] is .Bool(v) { if v[r] { "1" } else { "0" } } else { text_at(f.cols[c], r) }, !numeric)
+            if f.cols[c] is .Bool(v) {
+                put_bool_cell(mut out, excel_row, c + shift, v[r])
+                continue
+            }
+            let numeric = f.cols[c] is .F64(_) || f.cols[c] is .I64(_)
+            put_cell(mut out, excel_row, c + shift, text_at(f.cols[c], r), !numeric)
         }
         out.push("</row>")
+        excel_row = excel_row + 1
     }
     out.push("</sheetData></worksheet>")
     move out
@@ -105,6 +141,10 @@ priv fn put_cell(mut out: str, row: u64, col: u64, value: str, text: bool) {
 priv fn put_date_cell(mut out: str, row: u64, col: u64, serial: f64) {
     let ref_ = "${col_letter(col)}$row"
     out.push("<c r=\"$ref_\" s=\"1\"><v>$serial</v></c>")
+}
+priv fn put_bool_cell(mut out: str, row: u64, col: u64, value: bool) {
+    let ref_ = "${col_letter(col)}$row"
+    out.push("<c r=\"$ref_\" t=\"b\"><v>${if value { "1" } else { "0" }}</v></c>")
 }
 priv fn col_letter(i: u64) -> str {
     let n = i
@@ -124,16 +164,30 @@ priv fn xml_esc(s: str) -> str {
     s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 }
 
-priv fn sheet_to_frame(xml: str, shared: [str], styles: [bool], date1904: bool) -> Frame fails { Error } {
-    let rows = xml_rows(xml)
+priv fn sheet_to_frame(xml: str, shared: [str], styles: [bool], date1904: bool, skiprows: u64, header: bool) -> Frame fails { Error } {
+    let all = xml_rows(xml)
+    if skiprows >= all.len() { return Frame.new() }
+    let rows = all[skiprows..]
     if rows.is_empty() { return Frame.new() }
-    let header = row_cells(rows[0], shared, styles, date1904)
-    let width = header_width(header)
-    let names: Vec<str> = ["" for _ in 0..width]
-    for cell in header { if cell.0 < width { names[cell.0] = cell.1.clone() } }
+    let start: u64 = 0
+    let width: u64 = 0
+    let names: Vec<str> = []
+    if header {
+        let head = row_cells(rows[0], shared, styles, date1904)
+        width = header_width(head)
+        names = ["" for _ in 0..width]
+        for cell in head { if cell.0 < width { names[cell.0] = cell.1.clone() } }
+        start = 1
+    } else {
+        for r in 0..rows.len() {
+            let w = header_width(row_cells(rows[r], shared, styles, date1904))
+            if w > width { width = w }
+        }
+        names = ["Unnamed: $i" for i in 0..width]
+    }
     let cols: Vec<Vec<str>> = [[] for _ in 0..width]
     let dates: Vec<bool> = [false for _ in 0..width]
-    for r in 1..rows.len() {
+    for r in start..rows.len() {
         let vals: Vec<str> = ["" for _ in 0..width]
         for cell in row_cells_dated(rows[r], shared, styles, date1904) {
             if cell.0 < width { vals[cell.0] = cell.1.clone(); if cell.2 { dates[cell.0] = true } }
