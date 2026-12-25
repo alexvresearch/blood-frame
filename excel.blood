@@ -39,8 +39,9 @@ pub fn read_excel_sheet(data: [u8], sheet: str) -> Frame fails { Error } {
 }
 
 /// Reads a sheet after skipping `skiprows` rows. Without `header`, columns are `Unnamed`.
-/// `usecols` keeps only those names, in that order.
-pub fn read_excel_opts(data: [u8], sheet: str, skiprows: u64 = 0, header: bool = true, usecols: [str] = NO_NAMES) -> Frame fails { Error } {
+/// `usecols` keeps only those names, in that order. `nrows` caps data rows after the header.
+/// `na_values` are extra missing markers. With `keep_default_na`, pandas NA words are missing too.
+pub fn read_excel_opts(data: [u8], sheet: str, skiprows: u64 = 0, header: bool = true, usecols: [str] = NO_NAMES, nrows: Option<u64> = .None, na_values: [str] = NO_NAMES, keep_default_na: bool = true) -> Frame fails { Error } {
     let files = zip_read(data)?
     let names = workbook_sheets(files)?
     let want = if sheet.is_empty() { if names.is_empty() { "Sheet1" } else { names[0].clone() } } else { sheet.clone() }
@@ -54,7 +55,7 @@ pub fn read_excel_opts(data: [u8], sheet: str, skiprows: u64 = 0, header: bool =
         parse_date_styles(try { std.text.from_utf8_slice(st)? } catch { std.Malformed { .. } => "" })
     } else { [] }
     let date1904 = workbook_date1904(files)
-    let f = sheet_to_frame(xml, shared, styles, date1904, skiprows, header)?
+    let f = sheet_to_frame(xml, shared, styles, date1904, skiprows, header, nrows, na_values, keep_default_na)?
     if usecols.is_empty() { f } else { f.select(usecols)? }
 }
 
@@ -164,7 +165,7 @@ priv fn xml_esc(s: str) -> str {
     s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 }
 
-priv fn sheet_to_frame(xml: str, shared: [str], styles: [bool], date1904: bool, skiprows: u64, header: bool) -> Frame fails { Error } {
+priv fn sheet_to_frame(xml: str, shared: [str], styles: [bool], date1904: bool, skiprows: u64, header: bool, nrows: Option<u64>, na_values: [str], keep_default_na: bool) -> Frame fails { Error } {
     let all = xml_rows(xml)
     if skiprows >= all.len() { return Frame.new() }
     let rows = all[skiprows..]
@@ -185,21 +186,32 @@ priv fn sheet_to_frame(xml: str, shared: [str], styles: [bool], date1904: bool, 
         }
         names = ["Unnamed: $i" for i in 0..width]
     }
+    let last = if nrows is .Some(n) { std.num.min(rows.len(), start + n) } else { rows.len() }
     let cols: Vec<Vec<str>> = [[] for _ in 0..width]
     let dates: Vec<bool> = [false for _ in 0..width]
-    for r in start..rows.len() {
+    for r in start..last {
         let vals: Vec<str> = ["" for _ in 0..width]
         for cell in row_cells_dated(rows[r], shared, styles, date1904) {
-            if cell.0 < width { vals[cell.0] = cell.1.clone(); if cell.2 { dates[cell.0] = true } }
+            if cell.0 < width {
+                let text = if excel_missing(cell.1, na_values, keep_default_na) { "" } else { cell.1.clone() }
+                vals[cell.0] = text
+                if cell.2 { dates[cell.0] = true }
+            }
         }
         for i in 0..width { cols[i].push(vals[i].clone()) }
     }
     let out = Frame.new()
     for i in 0..width {
         let name = if names[i].is_empty() { "Unnamed: $i" } else { names[i].clone() }
-        append(mut out, name, if dates[i] { date_column(cols[i], date1904) } else { parse_column(cols[i], false) })?
+        append(mut out, name, if dates[i] { date_column(cols[i], date1904) } else { parse_column(cols[i], !keep_default_na && na_values.is_empty()) })?
     }
     move out
+}
+priv fn excel_missing(s: str, na_values: [str], keep_default_na: bool) -> bool {
+    if s.is_empty() { return true }
+    if keep_default_na && is_na(s) { return true }
+    for v in na_values { if s == v { return true } }
+    false
 }
 priv fn date_column(cells: [str], date1904: bool) -> Column {
     let out: Vec<i64> = []

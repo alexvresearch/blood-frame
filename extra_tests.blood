@@ -175,6 +175,14 @@ test "excel dates sheets and nested json" {
     let nohead = read_excel_opts(f.to_excel_opts(false, false), "", 0, false, NO_NAMES)?
     assert nohead.names() == ["Unnamed: 0", "Unnamed: 1"]
     assert nohead.rows() == 2
+    let many = Frame.new().with("n", .I64([1, 2, 3, 4]))?.with("s", text(["a", "NA", "c", "d"]))?
+    let book = many.to_excel()
+    let two = read_excel_opts(book, "", 0, true, NO_NAMES, .Some(2))?
+    assert two.rows() == 2 && two.column("n")? == Column.I64([1, 2])
+    let kept = read_excel_opts(book, "", 0, true, NO_NAMES, .None, NO_NAMES, false)?
+    assert kept.column("s")? == text(["a", "NA", "c", "d"])
+    let marked = read_excel_opts(book, "", 0, true, NO_NAMES, .None, ["c"], true)?
+    assert marked.column("s")? == Column.Str([.Some("a"), .None, .None, .Some("d")])
     let nested = read_json_nested("[{\"a\":1,\"tags\":[\"x\",{\"k\":2}]},{\"a\":2,\"tags\":null}]")?
     assert nested.column("tags")?.dtype() == "object"
     let js = nested.to_json()
