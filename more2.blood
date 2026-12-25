@@ -36,10 +36,22 @@ pub fn Column.nbytes(c: Column) -> u64 {
         .F64(v) => v.len() * 8,
         .I64(v) => v.len() * 8,
         .Time(v) => v.len() * 8,
+        .Tz(z) => z.utc.len() * 8 + z.zone.len(),
+        .Cat(k) => k.codes.len() * 8 + cat_bytes(k.categories),
         .Bool(v) => v.len(),
         .Str(v) => {
             let s: u64 = 0
             for x in v { if x is .Some(w) { s += w.len() } }
+            s
+        }
+        .List(v) => {
+            let s: u64 = 0
+            for x in v { if x is .Some(items) { for w in items { s += w.len() } } }
+            s
+        }
+        .Map(v) => {
+            let s: u64 = 0
+            for x in v { if x is .Some(items) { for p in items { s += p.0.len() + p.1.len() } } }
             s
         }
     }
@@ -153,7 +165,14 @@ pub fn Frame.stack(f: Frame, dropna: bool = true) -> Frame fails { Error } {
         }
     }
     let n = vals.len()
-    Frame { names: ["row", "column", "value"], cols: [Column.I64(move row_ids), Column.Str(move col_names), Column.F64(move vals)], rows: n }
+    Frame {
+        names: ["row", "column", "value"],
+        cols: [Column.I64(move row_ids), Column.Str(move col_names), Column.F64(move vals)],
+        rows: n,
+        index: range_index(n),
+        col_keys: [],
+        col_level_names: [],
+    }
 }
 
 /// Reindexes both tables onto the union of their column names (`DataFrame.align`).

@@ -173,9 +173,12 @@ pub fn Column.to_datetime(c: Column, format: str = "", coerce: bool = false) -> 
 
 // --- Parts ---
 
-priv fn times_of(c: Column) -> [i64] from { c } fails { Error } {
-    let .Time(v) = c else { fail Error.BadType { name: c.dtype() } }
-    v
+priv fn times_of(c: Column) -> Vec<i64> fails { Error } {
+    match c {
+        .Time(v) => v.clone(),
+        .Tz(z) => [if t == NAT { NAT } else { t + zone_offset_us(z.zone, t) } for t in z.utc],
+        _ => fail Error.BadType { name: c.dtype() },
+    }
 }
 priv enum Field { Year, Month, Day, Hour, Minute, Second, Microsecond, Weekday, YearDay, Quarter, Week, MonthLength }
 /// A column of one part of each time; `f64` if any is missing.
@@ -261,7 +264,12 @@ pub fn Column.dt_is_quarter_end(c: Column) -> Vec<bool> fails { Error } { time_t
 pub fn Column.dt_is_year_start(c: Column) -> Vec<bool> fails { Error } { time_test(c) { p => p.1 == 1 && p.2 == 1 }? }
 pub fn Column.dt_is_year_end(c: Column) -> Vec<bool> fails { Error } { time_test(c) { p => p.1 == 12 && p.2 == 31 }? }
 
-priv fn time_map(c: Column, f: i64 -> i64) -> Column fails { Error } { let v = times_of(c)?; Column.Time([if t == NAT { NAT } else { f(t) } for t in v]) }
+priv fn time_map(c: Column, f: i64 -> i64) -> Column fails { Error } {
+    let v = times_of(c)?
+    let out = Column.Time([if t == NAT { NAT } else { f(t) } for t in v])
+    if c is .Tz(z) { return out.tz_localize(z.zone)? }
+    move out
+}
 /// Midnight of the same day.
 pub fn Column.dt_normalize(c: Column) -> Column fails { Error } { c.dt_floor(DAY)? }
 /// Rounds down to a multiple of `step` microseconds, such as `15 * df.MINUTE`.

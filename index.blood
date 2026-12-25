@@ -1,0 +1,173 @@
+/// Row index, MultiIndex, label lookup, and multi-level column names.
+namespace df
+
+/// The index labels as columns: one column for a single index, several for a MultiIndex.
+pub fn Frame.index_columns(f: Frame) -> Vec<Column> {
+    match f.index {
+        .Range { start, step, n, .. } => [Column.I64([start + i.to_i64() * step for i in 0..n])],
+        .Single { col, .. } => [col.clone()],
+        .Multi { cols, .. } => cols.clone(),
+    }
+}
+
+pub fn Frame.index_names(f: Frame) -> Vec<Option<str>> {
+    match f.index {
+        .Range { name, .. } => [name.clone()],
+        .Single { name, .. } => [name.clone()],
+        .Multi { names, .. } => names.clone(),
+    }
+}
+
+pub fn Frame.is_multi_index(f: Frame) -> bool { f.index is .Multi { .. } }
+
+/// Replaces the row index with `labels`. Length must match the row count.
+pub fn Frame.set_index_labels(f: Frame, labels: Column, name: str = "") -> Frame fails { Error } {
+    if labels.len() != f.rows { fail Error.BadLength { expected: f.rows, actual: labels.len() } }
+    let out = f.clone()
+    out.index = Index.Single { name: if name.is_empty() { .None } else { .Some(name.clone()) }, col: labels.clone() }
+    move out
+}
+
+/// Moves `names` from columns into the index. A single name makes a labelled index; several make a MultiIndex.
+pub fn Frame.set_index(f: Frame, names: [str], drop: bool = true) -> Frame fails { Error } {
+    if names.is_empty() { fail Error.BadArgument { name: "names" } }
+    let cols: Vec<Column> = []
+    let inames: Vec<Option<str>> = []
+    for name in names {
+        cols.push(f.column(name)?.to_owned())
+        inames.push(.Some(name.clone()))
+    }
+    let out = if drop { f.drop(names)? } else { f.clone() }
+    out.index = if cols.len() == 1 {
+        Index.Single { name: inames[0].clone(), col: cols[0].clone() }
+    } else {
+        Index.Multi { names: move inames, cols: move cols }
+    }
+    move out
+}
+
+/// Puts the index back as columns. A RangeIndex becomes a column only if `drop` is false... pandas always inserts unless drop.
+pub fn Frame.reset_index(f: Frame, drop: bool = false) -> Frame fails { Error } {
+    if drop { 
+        let out = f.clone()
+        out.index = range_index(f.rows)
+        return move out
+    }
+    let out = Frame.new()
+    match f.index {
+        .Range { start, step, n, name } => {
+            let label = if name is .Some(s) { s } else { "index".clone() }
+            append(mut out, label, Column.I64([start + i.to_i64() * step for i in 0..n]))?
+        }
+        .Single { name, col } => {
+            let label = if name is .Some(n) { n } else { "index".clone() }
+            append(mut out, label, col.clone())?
+        }
+        .Multi { names, cols } => {
+            for k in 0..cols.len() {
+                let label = if names[k] is .Some(n) { n } else { "level_$k" }
+                append(mut out, label, cols[k].clone())?
+            }
+        }
+    }
+    for i in 0..f.cols.len() { append(mut out, f.names[i], f.cols[i].clone())? }
+    out.rows = f.rows
+    out.index = range_index(f.rows)
+    move out
+}
+
+/// Rows whose index label equals `label`, as text.
+pub fn Frame.loc_label(f: Frame, label: str) -> Frame fails { Error } {
+    let cols = f.index_columns()
+    if cols.len() != 1 { fail Error.BadArgument { name: "label" } }
+    let rows: Vec<u64> = []
+    for i in 0..f.rows { if text_at(cols[0], i) == label { rows.push(i) } }
+    pick_rows(f, rows)
+}
+
+/// First row whose index equals `label`, or an error if none.
+pub fn Frame.loc_one(f: Frame, label: str) -> Frame fails { Error } {
+    let hit = f.loc_label(label)?
+    if hit.rows == 0 { fail Error.NoColumn { name: label.clone() } }
+    hit.head(1)
+}
+
+/// Reindexes rows to `labels`, filling missing rows.
+pub fn Frame.reindex_rows(f: Frame, labels: Column) -> Frame fails { Error } {
+    let current = f.index_columns()
+    if current.len() != 1 { fail Error.BadArgument { name: "labels" } }
+    let keys = codes(concat_two(current[0].clone(), labels.clone(), "index")?)
+    let at: Vec<u64> = [NONE for _ in 0..keys.len()]
+    for i in 0..f.rows { if at[keys[i]] == NONE { at[keys[i]] = i } }
+    let rows = [at[keys[f.rows + j]] for j in 0..labels.len()]
+    let out = Frame.new()
+    for i in 0..f.cols.len() { append(mut out, f.names[i], take_or_missing(f.cols[i], rows))? }
+    out.rows = labels.len()
+    out.index = Index.Single { name: f.index_names()[0].clone(), col: labels.clone() }
+    out.col_keys = f.col_keys.clone()
+    out.col_level_names = f.col_level_names.clone()
+    move out
+}
+
+/// Sorts by the index labels.
+pub fn Frame.sort_index(f: Frame, ascending: bool = true) -> Frame fails { Error } {
+    let cols = f.index_columns()
+    if cols.is_empty() { return f.clone() }
+    let rows = [i for i in 0..f.rows]
+    for back in 0..cols.len() {
+        let k = cols.len() - 1 - back
+        let col = take_rows(cols[k], rows)
+        let order = order_of(col, ascending)
+        rows = [rows[i] for i in order]
+    }
+    pick_rows(f, rows)
+}
+
+/// Aligns two tables on the union of their index labels.
+pub fn Frame.align_index(f: Frame, other: Frame) -> (Frame, Frame) fails { Error } {
+    let a = f.index_columns()
+    let b = other.index_columns()
+    if a.len() != 1 || b.len() != 1 { fail Error.BadArgument { name: "index" } }
+    let both = concat_two(a[0].clone(), b[0].clone(), "index")?
+    let uniq = both.unique()
+    (f.reindex_rows(uniq.clone())?, other.reindex_rows(uniq)?)
+}
+
+/// Multi-level column names. `keys[i]` is the tuple for column `i`.
+pub fn Frame.set_column_levels(f: Frame, keys: [Vec<str>], level_names: [str] = NO_NAMES) -> Frame fails { Error } {
+    if keys.len() != f.cols.len() { fail Error.BadLength { expected: f.cols.len(), actual: keys.len() } }
+    let width = if keys.is_empty() { 0 } else { keys[0].len() }
+    for k in keys { if k.len() != width { fail Error.BadLength { expected: width, actual: k.len() } } }
+    let out = f.clone()
+    out.col_keys = [k.clone() for k in keys]
+    out.names = [std.text.join(k, "|") for k in keys]
+    out.col_level_names = level_names.to_vec()
+    move out
+}
+
+pub fn Frame.column_levels(f: Frame) -> Vec<Vec<str>> {
+    if f.col_keys.is_empty() { return [[n.clone()] for n in f.names] }
+    f.col_keys.clone()
+}
+
+pub fn Frame.column_level_names(f: Frame) -> Vec<str> { f.col_level_names.clone() }
+
+/// Columns whose level-0 name equals `level`.
+pub fn Frame.xs_columns(f: Frame, level: str) -> Frame fails { Error } {
+    let names: Vec<str> = []
+    let keys = f.column_levels()
+    for i in 0..f.names.len() {
+        if keys[i].is_empty() { continue }
+        if keys[i][0] == level { names.push(f.names[i].clone()) }
+    }
+    f.select(names)?
+}
+
+/// Index value at row `i` as text.
+pub fn Frame.index_at(f: Frame, i: u64) -> str fails { Error } {
+    if i >= f.rows { fail Error.RowOutOfBounds { row: i, rows: f.rows } }
+    let cols = f.index_columns()
+    if cols.len() == 1 { return text_at(cols[0], i) }
+    let parts: Vec<str> = [text_at(c, i) for c in cols]
+    std.text.join(parts, "|")
+}

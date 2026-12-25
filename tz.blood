@@ -1,0 +1,194 @@
+/// Time zones: UTC, fixed offsets, and named zones with civil-time DST rules.
+namespace df
+
+priv fn cat_bytes(cats: [str]) -> u64 {
+    let s: u64 = 0
+    for c in cats { s = s + c.len() }
+    s
+}
+
+/// Offset of `zone` at UTC instant `utc`, in microseconds.
+priv fn zone_offset_us(zone: str, utc: i64) -> i64 {
+    if utc == NAT { return 0 }
+    zone_offset_secs(zone, floor_div(utc, SECOND)) * SECOND
+}
+
+priv fn zone_offset_secs(zone: str, utc_secs: i64) -> i64 {
+    if zone == "UTC" || zone == "GMT" || zone == "utc" { return 0 }
+    if zone.starts_with("+") || zone.starts_with("-") { return parse_offset_secs(zone) }
+    let std = standard_offset_secs(zone)
+    if in_dst(zone, utc_secs, std) { std + 3600 } else { std }
+}
+
+priv fn parse_offset_secs(zone: str) -> i64 {
+    let s: [u8] = zone
+    if s.len() < 3 { return 0 }
+    let sign: i64 = if s[0] == 45 { -1 } else { 1 }
+    let hours: i64 = 0
+    let i: u64 = 1
+    while i < s.len() && s[i] >= 48 && s[i] <= 57 { hours = hours * 10 + (s[i] - 48).to_i64(); i = i + 1 }
+    let mins: i64 = 0
+    if i < s.len() && (s[i] == 58) { i = i + 1; while i < s.len() && s[i] >= 48 && s[i] <= 57 { mins = mins * 10 + (s[i] - 48).to_i64(); i = i + 1 } }
+    else if i + 1 < s.len() { mins = (s[i] - 48).to_i64() * 10 + (s[i + 1] - 48).to_i64() }
+    sign * (hours * 3600 + mins * 60)
+}
+
+priv fn standard_offset_secs(zone: str) -> i64 {
+    match zone {
+        "America/New_York" | "US/Eastern" | "America/Detroit" => -5 * 3600,
+        "America/Chicago" | "US/Central" => -6 * 3600,
+        "America/Denver" | "US/Mountain" => -7 * 3600,
+        "America/Los_Angeles" | "US/Pacific" => -8 * 3600,
+        "America/Phoenix" => -7 * 3600,
+        "Europe/London" | "Europe/Dublin" | "GB" => 0,
+        "Europe/Paris" | "Europe/Berlin" | "Europe/Rome" | "Europe/Madrid" | "CET" => 3600,
+        "Europe/Athens" | "Europe/Helsinki" => 2 * 3600,
+        "Asia/Tokyo" | "Japan" => 9 * 3600,
+        "Asia/Shanghai" | "Asia/Hong_Kong" | "Asia/Singapore" => 8 * 3600,
+        "Asia/Kolkata" | "Asia/Calcutta" => 5 * 3600 + 1800,
+        "Australia/Sydney" => 10 * 3600,
+        "Pacific/Auckland" => 12 * 3600,
+        _ => 0,
+    }
+}
+
+priv fn observes_dst(zone: str) -> bool {
+    match zone {
+        "America/New_York" | "US/Eastern" | "America/Detroit" | "America/Chicago" | "US/Central"
+        | "America/Denver" | "US/Mountain" | "America/Los_Angeles" | "US/Pacific"
+        | "Europe/London" | "Europe/Dublin" | "GB" | "Europe/Paris" | "Europe/Berlin" | "Europe/Rome"
+        | "Europe/Madrid" | "CET" | "Europe/Athens" | "Europe/Helsinki"
+        | "Australia/Sydney" | "Pacific/Auckland" => true,
+        _ => false,
+    }
+}
+
+/// Whether UTC instant `utc_secs` falls in DST for `zone`.
+priv fn in_dst(zone: str, utc_secs: i64, std: i64) -> bool {
+    if !observes_dst(zone) { return false }
+    let local = utc_secs + std
+    let days = floor_div(local, 86400)
+    let (y, m, d) = date_of(days)
+    if zone.starts_with("America/") || zone.starts_with("US/") {
+        return us_dst(y, m, d, floor_mod(local, 86400), zone)
+    }
+    if zone.starts_with("Europe/") || zone == "GB" || zone == "CET" {
+        return eu_dst(utc_secs)
+    }
+    if zone == "Australia/Sydney" { return south_dst(y, m, d, 10, 4) }
+    if zone == "Pacific/Auckland" { return south_dst(y, m, d, 9, 4) }
+    false
+}
+
+priv fn nth_weekday(y: i64, month: i64, weekday: i64, n: i64) -> i64 {
+    // weekday: Monday=0. Returns day of month of the n-th such weekday (n>=1), or last if n<0.
+    if n > 0 {
+        let first = days_from(y, month, 1)
+        let wd = floor_mod(first + 3, 7)
+        let day = 1 + floor_mod(weekday - wd, 7) + (n - 1) * 7
+        return day
+    }
+    let last = month_days(y, month)
+    let last_days = days_from(y, month, last)
+    let wd = floor_mod(last_days + 3, 7)
+    last - floor_mod(wd - weekday, 7)
+}
+
+priv fn us_dst(y: i64, m: i64, d: i64, tod: i64, zone: str) -> bool {
+    if y < 2007 { return false }
+    let start = nth_weekday(y, 3, 6, 2) // second Sunday in March
+    let end = nth_weekday(y, 11, 6, 1) // first Sunday in November
+    if m < 3 || m > 11 { return false }
+    if m > 3 && m < 11 { return true }
+    if m == 3 {
+        if d > start { return true }
+        if d < start { return false }
+        return tod >= 2 * 3600
+    }
+    // November
+    if d < end { return true }
+    if d > end { return false }
+    // Fall back at 2:00 local DST = 1:00 standard. Compare using standard local `tod`.
+    let _ = zone
+    tod < 1 * 3600
+}
+
+priv fn eu_dst(utc_secs: i64) -> bool {
+    let days = floor_div(utc_secs, 86400)
+    let (y, _, _) = date_of(days)
+    let start = days_from(y, 3, nth_weekday(y, 3, 6, -1)) * 86400 + 3600
+    let end = days_from(y, 10, nth_weekday(y, 10, 6, -1)) * 86400 + 3600
+    utc_secs >= start && utc_secs < end
+}
+
+priv fn south_dst(y: i64, m: i64, d: i64, start_month: i64, end_month: i64) -> bool {
+    let start = nth_weekday(y, start_month, 6, 1)
+    let end = nth_weekday(y, end_month, 6, 1)
+    if m > start_month || m < end_month { return true }
+    if m < start_month && m > end_month { return false }
+    if m == start_month { return d >= start }
+    if m == end_month { return d < end }
+    false
+}
+
+priv fn tz_text(utc: i64, zone: str) -> str {
+    if utc == NAT { return "" }
+    let local = utc + zone_offset_us(zone, utc)
+    let base = time_text(local, 0, false)
+    let off = zone_offset_secs(zone, floor_div(utc, SECOND))
+    let sign = if off < 0 { "-" } else { "+" }
+    let abs = if off < 0 { -off } else { off }
+    "$base$sign${digits(abs / 3600, 2)}:${digits((abs / 60) % 60, 2)}"
+}
+
+/// Interprets naive times as wall-clock times in `zone` and stores UTC.
+pub fn Column.tz_localize(c: Column, zone: str) -> Column fails { Error } {
+    let v = if c is .Time(t) { t.clone() } else if c is .Tz(z) { fail Error.BadType { name: z.zone.clone() } } else { fail Error.BadType { name: c.dtype() } }
+    let utc: Vec<i64> = []
+    for t in v {
+        if t == NAT { utc.push(NAT); continue }
+        utc.push(local_to_utc(t, zone)?)
+    }
+    Column.Tz(TzCol { utc: move utc, zone: zone.clone() })
+}
+
+priv fn local_to_utc(local: i64, zone: str) -> i64 fails { Error } {
+    // Convert civil local time to UTC. Ambiguous fall-back times take the first (DST) instant.
+    let guess_off = zone_offset_secs(zone, floor_div(local, SECOND) - standard_offset_secs(zone))
+    let utc = local - guess_off * SECOND
+    let off = zone_offset_secs(zone, floor_div(utc, SECOND))
+    let again = local - off * SECOND
+    let off2 = zone_offset_secs(zone, floor_div(again, SECOND))
+    if off2 != off {
+        // Gap (spring forward): the local time does not exist.
+        fail Error.BadTime { value: time_text(local, 0, false) }
+    }
+    move again
+}
+
+/// Converts timezone-aware times to `zone`, keeping the UTC instant.
+pub fn Column.tz_convert(c: Column, zone: str) -> Column fails { Error } {
+    let .Tz(z) = c else { fail Error.BadType { name: c.dtype() } }
+    Column.Tz(TzCol { utc: z.utc.clone(), zone: zone.clone() })
+}
+
+/// Drops the zone and keeps UTC instants as naive times.
+pub fn Column.tz_convert_utc_naive(c: Column) -> Column fails { Error } {
+    let .Tz(z) = c else { fail Error.BadType { name: c.dtype() } }
+    Column.Time(z.utc.clone())
+}
+
+/// Civil (wall-clock) times of a naive or aware column.
+pub fn Column.tz_localize_or_convert(c: Column, zone: str) -> Column fails { Error } {
+    if c is .Tz(_) { c.tz_convert(zone)? } else { c.tz_localize(zone)? }
+}
+
+pub fn Column.dt_tz(c: Column) -> str fails { Error } {
+    let .Tz(z) = c else { fail Error.BadType { name: c.dtype() } }
+    z.zone.clone()
+}
+
+pub fn known_time_zone(zone: str) -> bool {
+    if zone == "UTC" || zone == "GMT" || zone.starts_with("+") || zone.starts_with("-") { return true }
+    standard_offset_secs(zone) != 0 || zone == "Europe/London" || zone == "Europe/Dublin" || zone == "GB" || observes_dst(zone)
+}

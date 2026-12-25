@@ -1,5 +1,5 @@
-/// Tables of typed, equal-length columns. There is no row index: rows are numbered from 0, and
-/// what pandas would put in an index is an ordinary column here.
+/// Tables of typed, equal-length columns with a row index (`RangeIndex`, labelled `Index`, or
+/// `MultiIndex`) and optional multi-level column names.
 namespace df
 
 @derive(std.Eq, std.Show)
@@ -26,16 +26,31 @@ pub enum Error {
     BadJson,
 }
 
+/// Row labels. `Range` is the default `0..n`. `Single` is one label column. `Multi` is a MultiIndex.
+@derive(std.Eq, std.Show)
+pub enum Index {
+    Range { start: i64, step: i64, n: u64, name: Option<str> },
+    Single { name: Option<str>, col: Column },
+    Multi { names: Vec<Option<str>>, cols: Vec<Column> },
+}
+
 @derive(std.Eq, std.Show)
 pub struct Frame {
     priv names: Vec<str>,
     priv cols: Vec<Column>,
     priv rows: u64,
+    priv index: Index,
+    /// Empty when columns are flat. Otherwise each column's tuple of level names.
+    priv col_keys: Vec<Vec<str>>,
+    priv col_level_names: Vec<str>,
 }
 
-pub fn Frame.new() -> Frame { Frame { names: [], cols: [], rows: 0 } }
+priv fn range_index(n: u64) -> Index { Index.Range { start: 0, step: 1, n, name: .None } }
+
+pub fn Frame.new() -> Frame { Frame { names: [], cols: [], rows: 0, index: range_index(0), col_keys: [], col_level_names: [] } }
 pub fn Frame.rows(f: Frame) -> u64 { f.rows }
 pub fn Frame.names(f: Frame) -> [str] { f.names.view_of() }
+pub fn Frame.index(f: Frame) -> Index { f.index.clone() }
 /// `(rows, columns)`.
 pub fn Frame.shape(f: Frame) -> (u64, u64) { (f.rows, f.cols.len()) }
 pub fn Frame.is_empty(f: Frame) -> bool { f.rows == 0 || f.cols.is_empty() }
@@ -56,6 +71,7 @@ priv fn append(mut f: Frame, name: str, move col: Column) fails { Error } {
     f.rows = col.len()
     f.names.push(name.clone())
     f.cols.push(move col)
+    fit_index(mut f)
 }
 
 /// Adds a column, or replaces the one with this name. The first column sets the row count.
@@ -69,7 +85,40 @@ pub fn Frame.with(move f: Frame, name: str, move col: Column) -> Frame fails { E
         f.names.push(name.clone())
         f.cols.push(move col)
     }
+    fit_index(mut f)
     move f
+}
+
+priv fn fit_index(mut f: Frame) {
+    match f.index.clone() {
+        .Range { start, step, name, .. } => f.index = Index.Range { start, step, n: f.rows, name: name.clone() },
+        .Single { col, .. } => if col.len() != f.rows { f.index = range_index(f.rows) },
+        .Multi { cols, .. } => if cols.is_empty() || cols[0].len() != f.rows { f.index = range_index(f.rows) },
+    }
+}
+
+priv fn take_index(idx: Index, rows: [u64]) -> Index {
+    match idx {
+        .Range { start, step, name, .. } => {
+            if rows.is_empty() { return Index.Range { start, step, n: 0, name: name.clone() } }
+            let consecutive = true
+            for i in 1..rows.len() { if rows[i] != rows[i - 1] + 1 { consecutive = false; break } }
+            if consecutive {
+                return Index.Range { start: start + rows[0].to_i64() * step, step, n: rows.len(), name: name.clone() }
+            }
+            Index.Single { name: name.clone(), col: Column.I64([start + rows[i].to_i64() * step for i in 0..rows.len()]) }
+        }
+        .Single { name, col } => Index.Single { name: name.clone(), col: take_rows(col, rows) },
+        .Multi { names, cols } => Index.Multi { names: names.clone(), cols: [take_rows(c, rows) for c in cols] },
+    }
+}
+
+priv fn index_len(idx: Index) -> u64 {
+    match idx {
+        .Range { n, .. } => n,
+        .Single { col, .. } => col.len(),
+        .Multi { cols, .. } => if cols.is_empty() { 0 } else { cols[0].len() },
+    }
 }
 
 pub fn Frame.column(f: Frame, name: str) -> view Column from { f } fails { Error } {
@@ -88,6 +137,16 @@ pub fn Frame.select(f: Frame, names: [str]) -> Frame fails { Error } {
     let out = Frame.new()
     for name in names { append(mut out, name, f.cols[index_of(f, name)?].clone())? }
     out.rows = f.rows
+    out.index = f.index.clone()
+    if !f.col_keys.is_empty() {
+        let keys: Vec<Vec<str>> = []
+        for name in names {
+            let i = index_of(f, name)?
+            keys.push(if i < f.col_keys.len() { f.col_keys[i].clone() } else { [name.clone()] })
+        }
+        out.col_keys = move keys
+        out.col_level_names = f.col_level_names.clone()
+    }
     move out
 }
 
@@ -109,7 +168,14 @@ pub fn Frame.rename(f: Frame, pairs: [(str, str)]) -> Frame fails { Error } {
 }
 
 priv fn pick_rows(f: Frame, rows: [u64]) -> Frame {
-    Frame { names: f.names.clone(), cols: [take_rows(c, rows) for c in f.cols], rows: rows.len() }
+    Frame {
+        names: f.names.clone(),
+        cols: [take_rows(c, rows) for c in f.cols],
+        rows: rows.len(),
+        index: take_index(f.index, rows),
+        col_keys: f.col_keys.clone(),
+        col_level_names: f.col_level_names.clone(),
+    }
 }
 
 /// The given rows, in the given order; repeats are allowed.
@@ -139,7 +205,10 @@ pub fn Frame.sample(f: Frame, n: u64, seed: u64) -> Frame fails { Error } {
 /// Keeps the rows where `mask` is true.
 pub fn Frame.filter(f: Frame, mask: [bool]) -> Frame fails { Error } {
     if mask.len() != f.rows { fail Error.BadLength { expected: f.rows, actual: mask.len() } }
-    let rows = [i for i in 0..f.rows if mask[i]]
+    let n: u64 = 0
+    for m in mask { if m { n = n + 1 } }
+    let rows: Vec<u64> = Vec.with_capacity<u64>(n)
+    for i in 0..f.rows { if mask[i] { rows.push(i) } }
     pick_rows(f, rows)
 }
 
@@ -229,6 +298,9 @@ pub fn Frame.isna_sum(f: Frame) -> Frame {
         names: ["column", "missing"],
         cols: [text(f.names), Column.I64([x.to_i64() for x in n])],
         rows: f.names.len(),
+        index: range_index(f.names.len()),
+        col_keys: [],
+        col_level_names: [],
     }
 }
 
@@ -261,12 +333,59 @@ pub fn Frame.duplicated(f: Frame, subset: [str] = NO_NAMES, keep: Keep = .First)
 }
 
 pub fn Frame.drop_duplicates(f: Frame, subset: [str] = NO_NAMES, keep: Keep = .First) -> Frame fails { Error } {
+    let names = if subset.is_empty() { f.names.view_of() } else { subset }
+    if names.len() == 1 {
+        let c = f.column(names[0])?
+        if c is .I64(v) { return pick_rows(f, unique_i64_rows(v, keep)) }
+    }
     if keep == .First {
-        let g = f.group_by(if subset.is_empty() { f.names.view_of() } else { subset }, false, false)?
+        let g = f.group_by(names, false, false)?
         return pick_rows(f, g.first)
     }
     let mask: Vec<bool> = [!d for d in f.duplicated(subset, keep)?]
     f.filter(mask)?
+}
+
+priv fn unique_i64_rows(v: [i64], keep: Keep) -> Vec<u64> {
+    let bits: u64 = 4
+    while (1u64 << bits) < v.len() * 2 + 1 { bits = bits + 1 }
+    let mask = (1u64 << bits) - 1
+    let slots: Vec<u64> = [NONE for _ in 0..mask + 1]
+    let keys: Vec<i64> = []
+    let first: Vec<u64> = []
+    let last: Vec<u64> = []
+    let count: Vec<u64> = []
+    for i in 0..v.len() {
+        let x = v[i]
+        let h = x.to_u64()
+        h = (h ^ (h >> 32)).wrapping_mul(0x9E3779B97F4A7C15)
+        let at = h >> (64 - bits)
+        while slots[at] != NONE && keys[slots[at]] != x { at = (at + 1) & mask }
+        if slots[at] == NONE {
+            slots[at] = keys.len()
+            keys.push(x)
+            first.push(i)
+            last.push(i)
+            count.push(1)
+        } else {
+            let k = slots[at]
+            last[k] = i
+            count[k] = count[k] + 1
+        }
+    }
+    match keep {
+        .First => first,
+        .Last => {
+            let order = last.clone()
+            std.slice.sort_unstable_by(mut order) { a, b => a.cmp(b) }
+            order
+        }
+        .Neither => {
+            let out: Vec<u64> = []
+            for k in 0..count.len() { if count[k] == 1 { out.push(first[k]) } }
+            out
+        }
+    }
 }
 
 /// Copies numeric columns into a `rows x names.len()` array, ready for modelling.

@@ -16,13 +16,20 @@ pub fn Frame.merge(f: Frame, other: Frame, on: [str], how: How = .Inner, left_su
 pub fn Frame.merge_on(f: Frame, other: Frame, left_on: [str], right_on: [str], how: How = .Inner, left_suffix: str = "_x", right_suffix: str = "_y") -> Frame fails { Error } {
     if left_on.len() != right_on.len() { fail Error.BadLength { expected: left_on.len(), actual: right_on.len() } }
     if (how == .Cross) != left_on.is_empty() { fail Error.BadArgument { name: "on" } }
-    // Fast single-key I64 hash-join for Inner/Left: hash only `other`, stream over `f` once.
-    if left_on.len() == 1 && (how == .Inner || how == .Left) {
-        let lc = f.column(left_on[0])?
-        let rc = other.column(right_on[0])?
-        if lc is .I64(lv) && rc is .I64(rv) {
-            return merge_i64_hash(f, other, left_on[0], right_on[0], lv, rv, how == .Left, left_suffix, right_suffix)?
+    // Hash-join Inner/Left/Right on any key types: hash the right (or left) keys once.
+    if !left_on.is_empty() && (how == .Inner || how == .Left || how == .Right) {
+        if how == .Right {
+            let swapped = other.merge_on(f, right_on, left_on, .Left, right_suffix, left_suffix)?
+            return move swapped
         }
+        if left_on.len() == 1 {
+            let lc = f.column(left_on[0])?
+            let rc = other.column(right_on[0])?
+            if lc is .I64(lv) && rc is .I64(rv) {
+                return merge_i64_hash(f, other, left_on[0], right_on[0], lv, rv, how == .Left, left_suffix, right_suffix)?
+            }
+        }
+        return merge_hash(f, other, left_on, right_on, how == .Left, left_suffix, right_suffix)?
     }
     // Number the keys of both tables together.
     let keys = Frame.new()
@@ -63,6 +70,104 @@ pub fn Frame.merge_on(f: Frame, other: Frame, left_on: [str], right_on: [str], h
     }
     out.rows = left.len()
     move out
+}
+
+priv fn key_token(c: Column, i: u64) -> str {
+    if missing_at(c, i) { return "${unit_sep()}NA" }
+    if c is .F64(v) { return "float64:${(v[i] + 0.0).to_bits()}" }
+    "${c.dtype()}:${text_at(c, i)}"
+}
+priv fn unit_sep() -> str { let s = ""; std.text.push_scalar(mut s, 31); move s }
+priv fn row_key(f: Frame, names: [str], i: u64) -> str fails { Error } {
+    let parts: Vec<str> = []
+    for name in names { parts.push(key_token(f.column(name)?, i)) }
+    std.text.join(parts, unit_sep())
+}
+
+priv fn merge_hash(
+    f: Frame, other: Frame, left_on: [str], right_on: [str], keep_left: bool,
+    left_suffix: str, right_suffix: str,
+) -> Frame fails { Error } {
+    let rn = other.rows
+    let bits: u64 = 4
+    while (1u64 << bits) < rn * 2 + 1 { bits = bits + 1 }
+    let mask = (1u64 << bits) - 1
+    let slots: Vec<u64> = [NONE for _ in 0..mask + 1]
+    let keys: Vec<str> = []
+    let head: Vec<u64> = []
+    let next_row: Vec<u64> = [NONE for _ in 0..rn]
+    for j in 0..rn {
+        let key = row_key(other, right_on, j)?
+        let h = hash_str(key)
+        let at = h >> (64 - bits)
+        while slots[at] != NONE && keys[slots[at]] != key { at = (at + 1) & mask }
+        if slots[at] == NONE {
+            slots[at] = keys.len()
+            keys.push(key)
+            head.push(j)
+        } else {
+            let k = slots[at]
+            next_row[j] = head[k]
+            head[k] = j
+        }
+    }
+    // Restore right-table order in each chain.
+    for k in 0..head.len() {
+        let cur = head[k]
+        let prev: u64 = NONE
+        while cur != NONE {
+            let nxt = next_row[cur]
+            next_row[cur] = prev
+            prev = cur
+            cur = nxt
+        }
+        head[k] = prev
+    }
+    let left: Vec<u64> = []
+    let right: Vec<u64> = []
+    for i in 0..f.rows {
+        let key = row_key(f, left_on, i)?
+        let h = hash_str(key)
+        let at = h >> (64 - bits)
+        while slots[at] != NONE && keys[slots[at]] != key { at = (at + 1) & mask }
+        if slots[at] == NONE {
+            if keep_left { left.push(i); right.push(NONE) }
+        } else {
+            let cur = head[slots[at]]
+            while cur != NONE {
+                left.push(i)
+                right.push(cur)
+                cur = next_row[cur]
+            }
+        }
+    }
+    let shared = [left_on[k].clone() for k in 0..left_on.len() if left_on[k] == right_on[k]]
+    let out = Frame.new()
+    for i in 0..f.cols.len() {
+        let name = f.names[i]
+        if shared.contains(name) {
+            append(mut out, name, take_rows(f.cols[i], left))?
+            continue
+        }
+        let clash = position_of(other, name).is_some()
+        append(mut out, if clash { "$name$left_suffix" } else { name.clone() }, take_rows(f.cols[i], left))?
+    }
+    for i in 0..other.cols.len() {
+        let name = other.names[i]
+        if shared.contains(name) { continue }
+        let clash = position_of(f, name).is_some()
+        append(mut out, if clash { "$name$right_suffix" } else { name.clone() }, take_or_missing(other.cols[i], right))?
+    }
+    out.rows = left.len()
+    out.index = range_index(left.len())
+    move out
+}
+
+priv fn hash_str(s: str) -> u64 {
+    let h: u64 = 14695981039346656037
+    let b: [u8] = s
+    for x in b { h = (h ^ x.to_u64()).wrapping_mul(1099511628211) }
+    h
 }
 
 priv fn merge_i64_hash(
@@ -229,7 +334,9 @@ priv fn gap(c: Column, high: u64, low: u64) -> f64 {
     match c {
         .F64(v) => v[high] - v[low],
         .I64(v) | .Time(v) => v[high].to_f64() - v[low].to_f64(),
-        .Str(_) | .Bool(_) => 0.0,
+        .Tz(z) => z.utc[high].to_f64() - z.utc[low].to_f64(),
+        .Cat(k) => (k.codes[high] - k.codes[low]).to_f64(),
+        .Str(_) | .Bool(_) | .List(_) | .Map(_) => 0.0,
     }
 }
 
@@ -259,12 +366,22 @@ pub fn concat(frames: [Frame], inner: bool = false) -> Frame fails { Error } {
         append(mut out, name, take_or_missing(joined(parts, name)?, at))?
     }
     out.rows = rows
+    out.index = stacked_index(frames, rows)
     move out
+}
+
+priv fn stacked_index(frames: [Frame], rows: u64) -> Index {
+    if frames.is_empty() { return range_index(0) }
+    let cols: Vec<Column> = []
+    for f in frames { cols.push(f.index_columns()[0].clone()) }
+    let joined_idx = try { joined(cols, "index")? } catch { _ => Column.I64([i.to_i64() for i in 0..rows]) }
+    Index.Single { name: frames[0].index_names()[0].clone(), col: move joined_idx }
 }
 /// `pd.concat(axis=1)` for tables with the same number of rows.
 pub fn concat_columns(frames: [Frame]) -> Frame fails { Error } {
     let out = Frame.new()
     for f in frames { for i in 0..f.cols.len() { append(mut out, f.names[i], f.cols[i].clone())? } }
+    if !frames.is_empty() { out.index = frames[0].index.clone(); out.rows = frames[0].rows }
     move out
 }
 

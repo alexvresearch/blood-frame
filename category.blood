@@ -1,0 +1,94 @@
+/// Categorical columns, pandas `Series.cat`.
+namespace df
+
+/// Builds a categorical column from text. Unknown values become missing unless they are added later.
+pub fn Column.as_category(c: Column, ordered: bool = false) -> Column fails { Error } {
+    if c is .Cat(k) { return Column.Cat(CatCol { codes: k.codes.clone(), categories: k.categories.clone(), ordered }) }
+    let words: Vec<Option<str>> = if c is .Str(_) { words_of(c)?.to_vec() } else { [if missing_at(c, i) { Option.None } else { Option.Some(text_at(c, i)) } for i in 0..c.len()] }
+    let cats: Vec<str> = []
+    let codes: Vec<i64> = []
+    for w in words {
+        let .Some(s) = w else { codes.push(-1); continue }
+        if cat_index(cats, s) is .Some(at) { codes.push(at.to_i64()) }
+        else { codes.push(cats.len().to_i64()); cats.push(s.clone()) }
+    }
+    Column.Cat(CatCol { codes: move codes, categories: move cats, ordered })
+}
+
+pub fn Column.cat_codes(c: Column) -> Column fails { Error } {
+    let .Cat(k) = c else { fail Error.BadType { name: c.dtype() } }
+    Column.I64(k.codes.clone())
+}
+
+pub fn Column.cat_categories(c: Column) -> Vec<str> fails { Error } {
+    let .Cat(k) = c else { fail Error.BadType { name: c.dtype() } }
+    k.categories.clone()
+}
+
+pub fn Column.cat_ordered(c: Column) -> bool fails { Error } {
+    let .Cat(k) = c else { fail Error.BadType { name: c.dtype() } }
+    k.ordered
+}
+
+pub fn Column.cat_as_ordered(c: Column) -> Column fails { Error } { c.as_category(true)? }
+pub fn Column.cat_as_unordered(c: Column) -> Column fails { Error } { c.as_category(false)? }
+
+pub fn Column.cat_add_categories(c: Column, extra: [str]) -> Column fails { Error } {
+    let .Cat(k) = c else { fail Error.BadType { name: c.dtype() } }
+    let cats = k.categories.clone()
+    for name in extra {
+        if cat_index(cats, name).is_some() { fail Error.BadArgument { name: "categories" } }
+        cats.push(name.clone())
+    }
+    Column.Cat(CatCol { codes: k.codes.clone(), categories: move cats, ordered: k.ordered })
+}
+
+pub fn Column.cat_remove_categories(c: Column, drop: [str]) -> Column fails { Error } {
+    let .Cat(k) = c else { fail Error.BadType { name: c.dtype() } }
+    let cats: Vec<str> = []
+    let map: Vec<i64> = [-1 for _ in 0..k.categories.len()]
+    for i in 0..k.categories.len() {
+        if has(drop, k.categories[i]) { continue }
+        map[i] = cats.len().to_i64()
+        cats.push(k.categories[i].clone())
+    }
+    let codes = [if x < 0 { -1 } else { map[x.to_u64()] } for x in k.codes]
+    Column.Cat(CatCol { codes: move codes, categories: move cats, ordered: k.ordered })
+}
+
+pub fn Column.cat_rename_categories(c: Column, names: [str]) -> Column fails { Error } {
+    let .Cat(k) = c else { fail Error.BadType { name: c.dtype() } }
+    if names.len() != k.categories.len() { fail Error.BadLength { expected: k.categories.len(), actual: names.len() } }
+    Column.Cat(CatCol { codes: k.codes.clone(), categories: names.to_vec(), ordered: k.ordered })
+}
+
+pub fn Column.cat_set_categories(c: Column, names: [str]) -> Column fails { Error } {
+    let .Cat(k) = c else { fail Error.BadType { name: c.dtype() } }
+    let codes: Vec<i64> = []
+    for i in 0..k.codes.len() {
+        let .Some(label) = cat_label(k, i) else { codes.push(-1); continue }
+        if cat_index(names, label) is .Some(at) { codes.push(at.to_i64()) } else { codes.push(-1) }
+    }
+    Column.Cat(CatCol { codes: move codes, categories: names.to_vec(), ordered: k.ordered })
+}
+
+pub fn Column.cat_reorder_categories(c: Column, names: [str], ordered: bool = true) -> Column fails { Error } {
+    let .Cat(k) = c else { fail Error.BadType { name: c.dtype() } }
+    if names.len() != k.categories.len() { fail Error.BadLength { expected: k.categories.len(), actual: names.len() } }
+    for name in k.categories { if cat_index(names, name).is_none() { fail Error.BadArgument { name: "categories" } } }
+    c.cat_set_categories(names)?.as_category(ordered)?
+}
+
+pub fn Column.cat_remove_unused(c: Column) -> Column fails { Error } {
+    let .Cat(k) = c else { fail Error.BadType { name: c.dtype() } }
+    let used: Vec<bool> = [false for _ in 0..k.categories.len()]
+    for x in k.codes { if x >= 0 { used[x.to_u64()] = true } }
+    let cats: Vec<str> = []
+    let map: Vec<i64> = [-1 for _ in 0..k.categories.len()]
+    for i in 0..k.categories.len() {
+        if !used[i] { continue }
+        map[i] = cats.len().to_i64()
+        cats.push(k.categories[i].clone())
+    }
+    Column.Cat(CatCol { codes: [if x < 0 { -1 } else { map[x.to_u64()] } for x in k.codes], categories: move cats, ordered: k.ordered })
+}

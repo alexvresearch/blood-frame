@@ -107,7 +107,7 @@ pub fn read_csv(data: [u8], opts: csv.Options = csv.Options.rfc4180(), parse_dat
         }
         cols.push(move c)
     }
-    let out = Frame { names: move names, cols: move cols, rows }
+    let out = Frame { names: move names, cols: move cols, rows, index: range_index(rows), col_keys: [], col_level_names: [] }
     for name in parse_dates { let _ = index_of(out, name)? }
     move out
 }
@@ -138,7 +138,11 @@ pub fn Frame.to_csv(f: Frame, opts: csv.Options = csv.Options.rfc4180(), na_rep:
     move out
 }
 /// Times as text, so that a whole column is written in one form.
-priv fn printable(c: Column) -> Column { if c is .Time(v) { Column.Str(time_texts(v)) } else { c.clone() } }
+priv fn printable(c: Column) -> Column {
+    if c is .Time(v) { return Column.Str(time_texts(v)) }
+    if c is .Tz(z) { return Column.Str([if t == NAT { Option.None } else { Option.Some(tz_text(t, z.zone)) } for t in z.utc]) }
+    c.clone()
+}
 
 /// The table as aligned text, for people to read. Long tables show their first and last rows.
 pub fn Frame.to_string(f: Frame, max_rows: u64 = 60) -> str {
@@ -149,7 +153,7 @@ pub fn Frame.to_string(f: Frame, max_rows: u64 = 60) -> str {
     for i in 0..small.cols.len() {
         let c = printable(small.cols[i])
         let cells: Vec<str> = [small.names[i].clone()]
-        for r in 0..rows.len() { cells.push(if missing_at(c, r) { if small.cols[i] is .Time(_) { "NaT" } else { "NaN" } } else { text_at(c, r) }) }
+        for r in 0..rows.len() { cells.push(if missing_at(c, r) { if small.cols[i] is .Time(_) || small.cols[i] is .Tz(_) { "NaT" } else { "NaN" } } else { text_at(c, r) }) }
         let width: u64 = 0
         for s in cells { width = std.num.max(width, std.text.char_count(s)) }
         for r in 0..cells.len() { lines[r].push(if i == 0 { "" } else { "  " }); lines[r].push(padded(cells[r], width, .Left, " ")) }

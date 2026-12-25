@@ -1,0 +1,110 @@
+namespace df
+
+test "row index labels survive filter and loc_label" {
+    let f = Frame.new().with("city", text(["Oslo", "Rome", "Lima"]))?.with("n", .I64([1, 2, 3]))?
+    assert f.index_at(1)? == "1"
+    let labelled = f.set_index(["city"])?
+    assert labelled.names() == ["n"]
+    assert labelled.loc_label("Rome")?.column("n")? == Column.I64([2])
+    let back = labelled.reset_index()?
+    assert back.column("city")? == text(["Oslo", "Rome", "Lima"])
+    let kept = f.filter([true, false, true])?
+    assert kept.index_at(1)? == "2"
+}
+
+test "multiindex and multilevel columns" {
+    let f = Frame.new()
+        .with("city", text(["Oslo", "Oslo", "Rome"]))?
+        .with("year", .I64([2023, 2024, 2024]))?
+        .with("n", .I64([1, 2, 3]))?
+    let m = f.set_index(["city", "year"])?
+    assert m.is_multi_index()
+    assert m.index_at(1)? == "Oslo|2024"
+    let wide = f.set_column_levels([["geo", "city"], ["geo", "year"], ["stat", "n"]], ["group", "field"])?
+    assert wide.names() == ["geo|city", "geo|year", "stat|n"]
+    assert wide.xs_columns("stat")?.names() == ["stat|n"]
+}
+
+test "categories keep codes and rename" {
+    let c = text(["b", "a", "b"]).as_category(true)?
+    assert c.dtype() == "category"
+    assert c.cat_codes()? == Column.I64([0, 1, 0])
+    assert c.cat_categories()? == ["b", "a"]
+    let renamed = c.cat_rename_categories(["B", "A"])?
+    assert renamed.cat_categories()? == ["B", "A"]
+    assert renamed.astype(.Str)? == text(["B", "A", "B"])
+}
+
+test "time zones convert civil time to UTC and back" {
+    let t = timestamp(2024, 1, 15, 12, 0, 0) ?? 0
+    let naive = Column.Time([t, NAT])
+    let ny = naive.tz_localize("America/New_York")?
+    assert ny.dtype() == "datetime64[us, America/New_York]"
+    let .Tz(z) = ny else { return }
+    assert z.utc[0] == t + 5 * HOUR && z.utc[1] == NAT
+    let utc = ny.tz_convert("UTC")?
+    assert utc.dt_tz()? == "UTC"
+    let hours = utc.dt_hour()?
+    let .F64(h) = hours else { return }
+    assert h[0] == 17.0 && h[1] != h[1]
+    let plus = naive.tz_localize("+00:00")?
+    let .Tz(u) = plus else { return }
+    assert u.utc[0] == t
+}
+
+test "nested lists explode and struct fields" {
+    let lists = list_column([.Some(["a", "b"]), .None, .Some(["c"])])
+    let f = Frame.new().with("id", .I64([1, 2, 3]))?.with("tags", lists)?
+    let ex = f.explode_list("tags")?
+    assert ex.rows() == 4
+    assert ex.column("id")? == Column.I64([1, 1, 2, 3])
+    assert ex.column("tags")? == Column.Str([.Some("a"), .Some("b"), .None, .Some("c")])
+    let rec = map_column([.Some([("k", "v")]), .None])
+    assert rec.map_get("k")? == Column.Str([.Some("v"), .None])
+    let nested = read_json_nested("[{\"a\":1,\"tags\":[\"x\",\"y\"]},{\"a\":2,\"tags\":null}]")?
+    assert nested.column("tags")?.dtype() == "list"
+}
+
+test "parquet round trip" {
+    let f = Frame.new()
+        .with("i", .I64([1, 2, 3]))?
+        .with("x", .F64([1.5, std.f64.NAN, 3.0]))?
+        .with("s", .Str([.Some("a"), .None, .Some("c,d")]))?
+        .with("b", .Bool([true, false, true]))?
+    let pq = read_parquet(f.to_parquet())?
+    assert pq.names() == ["i", "x", "s", "b"]
+    assert pq.column("i")? == Column.I64([1, 2, 3])
+    assert pq.column("s")? == Column.Str([.Some("a"), .None, .Some("c,d")])
+    let xs = pq.numbers("x")?
+    assert xs[0] == 1.5 && xs[1] != xs[1] && xs[2] == 3.0
+    assert pq.column("b")? == Column.Bool([true, false, true])
+}
+
+test "excel round trip" {
+    let f = Frame.new()
+        .with("i", .I64([1, 2, 3]))?
+        .with("x", .F64([1.5, std.f64.NAN, 3.0]))?
+        .with("s", .Str([.Some("a"), .None, .Some("c,d")]))?
+        .with("b", .Bool([true, false, true]))?
+    let xl = read_excel(f.to_excel())?
+    assert xl.names() == ["i", "x", "s", "b"]
+    assert xl.column("i")? == Column.I64([1, 2, 3])
+    let .F64(xx) = xl.column("x")? else { return }
+    assert xx[0] == 1.5 && xx[1] != xx[1] && xx[2] == 3.0
+}
+
+test "hash merge and unique ints keep pandas row order" {
+    let left = Frame.new().with("k", text(["a", "b", "c"]))?.with("v", .I64([1, 2, 3]))?
+    let right = Frame.new().with("k", text(["b", "a", "b"]))?.with("v", .I64([10, 20, 30]))?
+    let out = left.merge(right, ["k"])?
+    assert out.column("k")? == text(["a", "b", "b"])
+    assert out.column("v_x")? == Column.I64([1, 2, 2])
+    assert out.column("v_y")? == Column.I64([20, 10, 30])
+    let d = Frame.new().with("big", .I64([9, 1, 9, 2, 1]))?
+    assert d.drop_duplicates(["big"])?.column("big")? == Column.I64([9, 1, 2])
+    let ik = Frame.new().with("k", .I64([1, 2, 3]))?.with("v", .I64([1, 2, 3]))?
+    let ir = Frame.new().with("k", .I64([2, 1, 2]))?.with("v", .I64([20, 10, 30]))?
+    let joined = ik.merge(ir, ["k"])?
+    assert joined.column("k")? == Column.I64([1, 2, 2])
+    assert joined.column("v_y")? == Column.I64([10, 20, 30])
+}

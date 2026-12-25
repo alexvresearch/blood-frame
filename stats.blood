@@ -9,7 +9,11 @@ pub fn Column.count(c: Column) -> u64 {
         .Bool(v) => return v.len(),
         .F64(v) => for x in v { n = n + (if x == x { 1 } else { 0 }) },
         .Time(v) => for t in v { n = n + (if t != NAT { 1 } else { 0 }) },
+        .Tz(z) => for t in z.utc { n = n + (if t != NAT { 1 } else { 0 }) },
+        .Cat(k) => for x in k.codes { n = n + (if x >= 0 { 1 } else { 0 }) },
         .Str(v) => for x in v { n = n + (if x.is_some() { 1 } else { 0 }) },
+        .List(v) => for x in v { n = n + (if x.is_some() { 1 } else { 0 }) },
+        .Map(v) => for x in v { n = n + (if x.is_some() { 1 } else { 0 }) },
     }
     n
 }

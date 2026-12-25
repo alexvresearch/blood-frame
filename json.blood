@@ -26,7 +26,9 @@ priv fn json_at(c: Column, i: u64) -> str {
         .F64(v) => if (v[i] - v[i]) != 0.0 { "null" } else { "${v[i]}" },
         .Bool(v) => if v[i] { "true" } else { "false" },
         .Time(v) => "\"${time_text(v[i], 3, false).replace(" ", "T")}\"",
-        .Str(_) => quoted(text_at(c, i)),
+        .Tz(z) => "\"${tz_text(z.utc[i], z.zone).replace(" ", "T")}\"",
+        .Str(_) | .Cat(_) => quoted(text_at(c, i)),
+        .List(_) | .Map(_) => quoted(text_at(c, i)),
         .I64(_) => text_at(c, i),
     }
 }

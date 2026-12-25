@@ -1,0 +1,138 @@
+/// Nested list and struct columns.
+namespace df
+
+pub fn list_column(cells: [Option<Vec<str>>]) -> Column { Column.List(cells.to_vec()) }
+pub fn map_column(cells: [Option<Vec<(str, str)>>]) -> Column { Column.Map(cells.to_vec()) }
+
+/// Splits a text column on `sep` into a nested list column.
+pub fn Column.str_split_list(c: Column, sep: str = ",") -> Column fails { Error } {
+    let v = words_of(c)?
+    let out: Vec<Option<Vec<str>>> = []
+    for x in v {
+        let .Some(s) = x else { out.push(.None); continue }
+        if sep.is_empty() {
+            let chars: Vec<str> = []
+            for ch in s.chars() { let t = ""; t.push_char(ch); chars.push(move t) }
+            out.push(.Some(move chars))
+        } else {
+            out.push(.Some(std.text.split(s, sep)))
+        }
+    }
+    Column.List(move out)
+}
+
+/// One row per list item, repeating the other columns. Works on list columns and on delimited text.
+pub fn Frame.explode_list(f: Frame, name: str) -> Frame fails { Error } {
+    let i = index_of(f, name)?
+    let .List(cells) = f.cols[i] else { return f.explode(name, ",")? }
+    let rows: Vec<u64> = []
+    let items: Vec<Option<str>> = []
+    for r in 0..f.rows {
+        if cells[r] is .Some(xs) {
+            if xs.is_empty() { rows.push(r); items.push(.None); continue }
+            for x in xs { rows.push(r); items.push(.Some(x.clone())) }
+        } else {
+            rows.push(r)
+            items.push(.None)
+        }
+    }
+    let out = pick_rows(f, rows)
+    out.cols[index_of(out, name)?] = Column.Str(move items)
+    move out
+}
+
+/// Reads a field from a struct column.
+pub fn Column.map_get(c: Column, key: str) -> Column fails { Error } {
+    let .Map(v) = c else { fail Error.BadType { name: c.dtype() } }
+    let out: Vec<Option<str>> = []
+    for cell in v {
+        let .Some(fields) = cell else { out.push(.None); continue }
+        let found: Option<str> = .None
+        for p in fields { if p.0 == key { found = .Some(p.1.clone()); break } }
+        out.push(move found)
+    }
+    Column.Str(move out)
+}
+
+/// JSON with nested lists and objects. Nested values become list or struct columns.
+pub fn read_json_nested(text: str) -> Frame fails { Error } {
+    let doc = parsed(text)?
+    let root = doc.root()
+    if !root.is_array() { fail Error.BadJson }
+    let names: Vec<str> = []
+    let at: Map<str, u64> = Map.new()
+    let cells: Vec<Vec<std.json.Value>> = []
+    let rows: u64 = 0
+    let all = root.elems()
+    while all.next(root) is .Some(row) {
+        if !row.is_object() { fail Error.BadJson }
+        let fields = row.fields()
+        while fields.next(row) is .Some(e) {
+            let name = e.key_str()
+            if at.lookup(name).is_none() { at.insert(name.clone(), names.len()); names.push(name.clone()); cells.push([]) }
+            let .Some(k) = at.lookup(name) else { continue }
+            while cells[k].len() < rows { cells[k].push(.Null) }
+            cells[k].push(e.value.to_value())
+        }
+        rows = rows + 1
+    }
+    let out = Frame.new()
+    for k in 0..names.len() {
+        while cells[k].len() < rows { cells[k].push(.Null) }
+        append(mut out, names[k], nested_column(cells[k])?)?
+    }
+    out.rows = rows
+    move out
+}
+
+priv fn nested_column(v: [std.json.Value]) -> Column fails { Error } {
+    let lists: u64 = 0
+    let maps: u64 = 0
+    for x in v {
+        if x.is_null() { continue }
+        if x.is_array() { lists = lists + 1 }
+        else if x.is_object() { maps = maps + 1 }
+    }
+    if lists > 0 && maps == 0 {
+        let out: Vec<Option<Vec<str>>> = []
+        for x in v {
+            if x.is_null() { out.push(.None); continue }
+            if !x.is_array() { fail Error.BadJson }
+            let items: Vec<str> = []
+            for i in 0..x.len() {
+                let item = try { x.at(i)? } catch { _ => fail Error.BadJson }
+                items.push(value_text(item))
+            }
+            out.push(.Some(move items))
+        }
+        return Column.List(move out)
+    }
+    if maps > 0 && lists == 0 {
+        let out: Vec<Option<Vec<(str, str)>>> = []
+        for x in v {
+            if x.is_null() { out.push(.None); continue }
+            if !x.is_object() { fail Error.BadJson }
+            out.push(.Some(object_pairs(x)?))
+        }
+        return Column.Map(move out)
+    }
+    column_of(v)?
+}
+
+priv fn value_text(v: std.json.Value) -> str {
+    if v.is_null() { return "" }
+    if v.as_str() is .Some(s) { return s }
+    v.encode()
+}
+priv fn object_pairs(x: std.json.Value) -> Vec<(str, str)> fails { Error } {
+    let doc = parsed(x.encode())?
+    let root = doc.root()
+    if !root.is_object() { fail Error.BadJson }
+    let out: Vec<(str, str)> = []
+    let fields = root.fields()
+    while fields.next(root) is .Some(e) {
+        let val = if e.value.as_str() is .Some(s) { s } else { e.value.encode() }
+        out.push((e.key_str(), val))
+    }
+    move out
+}

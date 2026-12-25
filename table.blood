@@ -1,8 +1,16 @@
 /// Operations on a whole table: comparing, reshaping by columns, and statistics of every column.
 namespace df
 
-pub fn Frame.add_prefix(f: Frame, prefix: str) -> Frame { Frame { names: ["$prefix$n" for n in f.names], cols: f.cols.clone(), rows: f.rows } }
-pub fn Frame.add_suffix(f: Frame, suffix: str) -> Frame { Frame { names: ["$n$suffix" for n in f.names], cols: f.cols.clone(), rows: f.rows } }
+pub fn Frame.add_prefix(f: Frame, prefix: str) -> Frame {
+    let out = f.clone()
+    out.names = ["$prefix$n" for n in f.names]
+    move out
+}
+pub fn Frame.add_suffix(f: Frame, suffix: str) -> Frame {
+    let out = f.clone()
+    out.names = ["$n$suffix" for n in f.names]
+    move out
+}
 /// Adds a new column at position `loc`.
 pub fn Frame.insert(f: Frame, loc: u64, name: str, col: Column) -> Frame fails { Error } {
     if loc > f.cols.len() { fail Error.BadArgument { name: "loc" } }
@@ -11,6 +19,9 @@ pub fn Frame.insert(f: Frame, loc: u64, name: str, col: Column) -> Frame fails {
         if i == loc { append(mut out, name, col.clone())? }
         if i < f.cols.len() { append(mut out, f.names[i], f.cols[i].clone())? }
     }
+    out.index = f.index.clone()
+    out.col_keys = f.col_keys.clone()
+    out.col_level_names = f.col_level_names.clone()
     move out
 }
 /// The columns in `names`, in that order; one that is not there is all missing.
@@ -21,6 +32,7 @@ pub fn Frame.reindex(f: Frame, names: [str]) -> Frame fails { Error } {
         append(mut out, n, move c)?
     }
     out.rows = f.rows
+    out.index = f.index.clone()
     move out
 }
 /// The type of every column.
@@ -41,7 +53,8 @@ pub fn Frame.select_dtypes(f: Frame, include: [str] = NO_NAMES, exclude: [str] =
 }
 /// Whether both have the same names, types and values, where missing equals missing.
 pub fn Frame.equals(f: Frame, other: Frame) -> bool {
-    if f.names != other.names || f.rows != other.rows { return false }
+    if f.names != other.names || f.rows != other.rows || f.index != other.index { return false }
+    if f.col_keys != other.col_keys { return false }
     for i in 0..f.cols.len() { if !f.cols[i].equals(other.cols[i]) { return false } }
     true
 }
@@ -61,6 +74,9 @@ pub fn Frame.apply(t: Frame, f: |Column| -> Column fails E) -> Frame fails { Err
     let out = Frame.new()
     for i in 0..t.cols.len() { append(mut out, t.names[i], f(t.cols[i])?)? }
     out.rows = t.rows
+    out.index = t.index.clone()
+    out.col_keys = t.col_keys.clone()
+    out.col_level_names = t.col_level_names.clone()
     move out
 }
 /// One row per statistic, named in the column `statistic`, for every column of numbers.
@@ -78,7 +94,14 @@ pub fn Frame.aggregate(f: Frame, wanted: [Agg]) -> Frame fails { Error } {
 /// How many different values each column has.
 pub fn Frame.nunique(f: Frame) -> Frame {
     let n: Vec<i64> = [c.nunique().to_i64() for c in f.cols]
-    Frame { names: ["column", "nunique"], cols: [text(f.names), Column.I64(move n)], rows: f.names.len() }
+    Frame {
+        names: ["column", "nunique"],
+        cols: [text(f.names), Column.I64(move n)],
+        rows: f.names.len(),
+        index: range_index(f.names.len()),
+        col_keys: [],
+        col_level_names: [],
+    }
 }
 /// How well every column of numbers goes along with the same column of `other`.
 pub fn Frame.corrwith(f: Frame, other: Frame, method: Corr = .Pearson) -> Frame fails { Error } {

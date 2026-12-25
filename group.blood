@@ -75,7 +75,11 @@ priv fn codes(c: Column) -> Vec<u64> {
         }
         .I64(v) => codes_of_ints(v),
         .Time(v) => codes_by_hash(v),
+        .Tz(z) => codes_by_hash(z.utc),
+        .Cat(k) => codes_of_ints(k.codes),
         .Str(v) => codes_of<Option<str>>(v),
+        .List(v) => { let keys: Vec<Option<str>> = [list_text(x.clone()) for x in v]; codes_of<Option<str>>(keys) },
+        .Map(v) => { let keys: Vec<Option<str>> = [map_text(x.clone()) for x in v]; codes_of<Option<str>>(keys) },
         .Bool(v) => { let keys: Vec<i64> = [if x { 1 } else { 0 } for x in v]; codes_of_ints(keys) }
     }
 }

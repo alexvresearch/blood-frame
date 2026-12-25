@@ -6,6 +6,21 @@ namespace df
 /// The missing time, pandas' `NaT`.
 pub const NAT: i64 = i64.MIN
 
+/// A timezone-aware timestamp column: UTC microseconds plus an IANA or fixed-offset zone name.
+@derive(std.Eq, std.Show)
+pub struct TzCol {
+    pub utc: Vec<i64>,
+    pub zone: str,
+}
+
+/// A categorical column. Code `-1` is missing. Codes index `categories`.
+@derive(std.Eq, std.Show)
+pub struct CatCol {
+    pub codes: Vec<i64>,
+    pub categories: Vec<str>,
+    pub ordered: bool,
+}
+
 @derive(std.Eq, std.Show)
 pub enum Column {
     F64(Vec<f64>),
@@ -14,6 +29,12 @@ pub enum Column {
     Bool(Vec<bool>),
     /// Microseconds since 1970-01-01, without a time zone.
     Time(Vec<i64>),
+    Tz(TzCol),
+    Cat(CatCol),
+    /// Nested lists of text. `None` is a missing cell; an empty list is present and empty.
+    List(Vec<Option<Vec<str>>>),
+    /// Nested records. `None` is a missing cell.
+    Map(Vec<Option<Vec<(str, str)>>>),
 }
 
 /// A text column with nothing missing.
@@ -26,6 +47,10 @@ pub fn Column.len(c: Column) -> u64 {
         .Str(v) => v.len(),
         .Bool(v) => v.len(),
         .Time(v) => v.len(),
+        .Tz(z) => z.utc.len(),
+        .Cat(k) => k.codes.len(),
+        .List(v) => v.len(),
+        .Map(v) => v.len(),
     }
 }
 
@@ -37,6 +62,10 @@ pub fn Column.dtype(c: Column) -> str {
         .Str(_) => "str",
         .Bool(_) => "bool",
         .Time(_) => "datetime64[us]",
+        .Tz(z) => "datetime64[us, ${z.zone}]",
+        .Cat(_) => "category",
+        .List(_) => "list",
+        .Map(_) => "struct",
     }
 }
 
@@ -48,6 +77,10 @@ priv fn take_rows(c: Column, rows: [u64]) -> Column {
         .Str(v) => Column.Str([v[i].clone() for i in rows]),
         .Bool(v) => Column.Bool([v[i] for i in rows]),
         .Time(v) => Column.Time([v[i] for i in rows]),
+        .Tz(z) => Column.Tz(TzCol { utc: [z.utc[i] for i in rows], zone: z.zone.clone() }),
+        .Cat(k) => Column.Cat(CatCol { codes: [k.codes[i] for i in rows], categories: k.categories.clone(), ordered: k.ordered }),
+        .List(v) => Column.List([v[i].clone() for i in rows]),
+        .Map(v) => Column.Map([v[i].clone() for i in rows]),
     }
 }
 
@@ -68,6 +101,10 @@ priv fn take_or_missing(c: Column, rows: [u64]) -> Column {
     match c {
         .Str(v) => Column.Str([if i == NONE { Option.None } else { v[i].clone() } for i in rows]),
         .Time(v) => Column.Time([if i == NONE { NAT } else { v[i] } for i in rows]),
+        .Tz(z) => Column.Tz(TzCol { utc: [if i == NONE { NAT } else { z.utc[i] } for i in rows], zone: z.zone.clone() }),
+        .Cat(k) => Column.Cat(CatCol { codes: [if i == NONE { -1 } else { k.codes[i] } for i in rows], categories: k.categories.clone(), ordered: k.ordered }),
+        .List(v) => Column.List([if i == NONE { Option.None } else { v[i].clone() } for i in rows]),
+        .Map(v) => Column.Map([if i == NONE { Option.None } else { v[i].clone() } for i in rows]),
         _ => {
             let v = c.numbers() ?? []
             Column.F64([if i == NONE { std.f64.NAN } else { v[i] } for i in rows])
@@ -75,13 +112,14 @@ priv fn take_or_missing(c: Column, rows: [u64]) -> Column {
     }
 }
 
-/// The column as numbers (`true` is 1), or `None` for text and times.
+/// The column as numbers (`true` is 1), or `None` for text, times and nested values.
 pub fn Column.numbers(c: Column) -> Option<Vec<f64>> {
     match c {
         .F64(v) => .Some(v.clone()),
         .I64(v) => .Some([x.to_f64() for x in v]),
         .Bool(v) => .Some([if x { 1.0 } else { 0.0 } for x in v]),
-        .Str(_) | .Time(_) => .None,
+        .Cat(k) => .Some([if x < 0 { std.f64.NAN } else { x.to_f64() } for x in k.codes]),
+        .Str(_) | .Time(_) | .Tz(_) | .List(_) | .Map(_) => .None,
     }
 }
 
@@ -97,8 +135,17 @@ priv fn missing_at(c: Column, i: u64) -> bool {
         .F64(v) => v[i] != v[i],
         .Str(v) => v[i].is_none(),
         .Time(v) => v[i] == NAT,
+        .Tz(z) => z.utc[i] == NAT,
+        .Cat(k) => k.codes[i] < 0,
+        .List(v) => v[i].is_none(),
+        .Map(v) => v[i].is_none(),
         .I64(_) | .Bool(_) => false,
     }
+}
+
+priv fn cat_label(k: CatCol, i: u64) -> Option<str> {
+    if k.codes[i] < 0 || k.codes[i].to_u64() >= k.categories.len() { return .None }
+    .Some(k.categories[k.codes[i].to_u64()].clone())
 }
 
 // Missing values sort after everything else.
@@ -111,20 +158,36 @@ priv fn compare_f64(x: f64, y: f64) -> Ordering {
     if x_nan { .Greater } else { .Less }
 }
 
+priv fn cmp_opt_str(a: Option<str>, b: Option<str>) -> Ordering {
+    let .Some(x) = a else { return if b.is_none() { Ordering.Equal } else { Ordering.Greater } }
+    let .Some(y) = b else { return .Less }
+    x.cmp(y)
+}
+
 priv fn cmp_at(c: Column, a: u64, b: u64) -> Ordering {
     match c {
         .F64(v) => compare_f64(v[a], v[b]),
         .I64(v) => v[a].cmp(v[b]),
         .Bool(v) => (if v[a] { 1u64 } else { 0 }).cmp(if v[b] { 1u64 } else { 0 }),
         .Time(v) => time_key(v[a]).cmp(time_key(v[b])),
-        .Str(v) => {
-            let .Some(x) = v[a] else { return if v[b].is_none() { Ordering.Equal } else { Ordering.Greater } }
-            let .Some(y) = v[b] else { return .Less }
-            x.cmp(y)
-        }
+        .Tz(z) => time_key(z.utc[a]).cmp(time_key(z.utc[b])),
+        .Cat(k) => if k.ordered { k.codes[a].cmp(k.codes[b]) } else { cmp_opt_str(cat_label(k, a), cat_label(k, b)) },
+        .Str(v) => cmp_opt_str(v[a].clone(), v[b].clone()),
+        .List(v) => cmp_opt_str(list_text(v[a].clone()), list_text(v[b].clone())),
+        .Map(v) => cmp_opt_str(map_text(v[a].clone()), map_text(v[b].clone())),
     }
 }
 priv fn time_key(t: i64) -> u64 { if t == NAT { u64.MAX } else { t.to_u64() ^ (1u64 << 63) } }
+
+priv fn list_text(v: Option<Vec<str>>) -> Option<str> {
+    let .Some(items) = v else { return .None }
+    .Some("[${std.text.join(items, ", ")}]")
+}
+priv fn map_text(v: Option<Vec<(str, str)>>) -> Option<str> {
+    let .Some(items) = v else { return .None }
+    let parts: Vec<str> = ["${p.0}=${p.1}" for p in items]
+    .Some("{${std.text.join(parts, ", ")}}")
+}
 
 /// Maps values to integers that sort the same way, or `None` for text. Missing values come last
 /// and equal values, including both zeros, share a key.
@@ -135,7 +198,9 @@ priv fn sort_keys(c: Column) -> Option<Vec<u64>> {
         .I64(v) => .Some([x.to_u64() ^ top for x in v]),
         .Bool(v) => .Some([if x { 1u64 } else { 0 } for x in v]),
         .Time(v) => .Some([time_key(x) for x in v]),
-        .Str(_) => .None,
+        .Tz(z) => .Some([time_key(x) for x in z.utc]),
+        .Cat(k) => if k.ordered { .Some([if x < 0 { u64.MAX } else { x.to_u64() } for x in k.codes]) } else { .None },
+        .Str(_) | .List(_) | .Map(_) => .None,
     }
 }
 priv fn float_sort_key(x: f64) -> u64 {
@@ -167,6 +232,11 @@ priv fn order_of(c: Column, ascending: bool = true, na_first: bool = false) -> V
     move out
 }
 
+priv fn cat_index(cats: [str], want: str) -> Option<u64> {
+    for i in 0..cats.len() { if cats[i] == want { return .Some(i) } }
+    .None
+}
+
 /// Joins columns end to end. Numbers of different types become `f64`.
 priv fn joined(cols: [Column], name: str) -> Column fails { Error } {
     if cols.is_empty() { return Column.F64([]) }
@@ -179,8 +249,51 @@ priv fn joined(cols: [Column], name: str) -> Column fails { Error } {
             .Bool(_) => { let out: Vec<bool> = Vec.with_capacity<bool>(n); for c in cols { if c is .Bool(v) { for x in v { out.push(x) } } }; return Column.Bool(move out) }
             .Time(_) => { let out: Vec<i64> = Vec.with_capacity<i64>(n); for c in cols { if c is .Time(v) { for x in v { out.push(x) } } }; return Column.Time(move out) }
             .Str(_) => { let out: Vec<Option<str>> = []; for c in cols { if c is .Str(v) { for x in v { out.push(x.clone()) } } }; return Column.Str(move out) }
+            .Tz(z0) => {
+                let out: Vec<i64> = []
+                for c in cols { if c is .Tz(z) { for x in z.utc { out.push(x) } } }
+                return Column.Tz(TzCol { utc: move out, zone: z0.zone.clone() })
+            }
+            .Cat(_) => {
+                let cats: Vec<str> = []
+                let ordered = true
+                for c in cols {
+                    if c is .Cat(k) {
+                        if !k.ordered { ordered = false }
+                        for name in k.categories { if cat_index(cats, name).is_none() { cats.push(name.clone()) } }
+                    }
+                }
+                let codes: Vec<i64> = []
+                for c in cols {
+                    if c is .Cat(k) {
+                        for code in k.codes {
+                            if code < 0 { codes.push(-1); continue }
+                            let label = k.categories[code.to_u64()]
+                            let .Some(at) = cat_index(cats, label) else { codes.push(-1); continue }
+                            codes.push(at.to_i64())
+                        }
+                    }
+                }
+                return Column.Cat(CatCol { codes: move codes, categories: move cats, ordered })
+            }
+            .List(_) => { let out: Vec<Option<Vec<str>>> = []; for c in cols { if c is .List(v) { for x in v { out.push(x.clone()) } } }; return Column.List(move out) }
+            .Map(_) => { let out: Vec<Option<Vec<(str, str)>>> = []; for c in cols { if c is .Map(v) { for x in v { out.push(x.clone()) } } }; return Column.Map(move out) }
             .F64(_) => {}
         }
+    }
+    // Timezone-aware columns in different zones join as UTC naive times.
+    let all_time = true
+    for c in cols { if !(c is .Time(_) || c is .Tz(_)) { all_time = false } }
+    if all_time {
+        let out: Vec<i64> = []
+        for c in cols {
+            match c {
+                .Time(v) => for x in v { out.push(x) },
+                .Tz(z) => for x in z.utc { out.push(x) },
+                _ => {}
+            }
+        }
+        return Column.Time(move out)
     }
     let out: Vec<f64> = Vec.with_capacity<f64>(n)
     for c in cols {
@@ -199,5 +312,9 @@ priv fn text_at(c: Column, i: u64) -> str {
         .Str(v) => if v[i] is .Some(s) { s.clone() } else { "" },
         .Bool(v) => if v[i] { "True" } else { "False" },
         .Time(v) => time_text(v[i], 0, false),
+        .Tz(z) => if z.utc[i] == NAT { "" } else { tz_text(z.utc[i], z.zone) },
+        .Cat(k) => if cat_label(k, i) is .Some(s) { s } else { "" },
+        .List(v) => if list_text(v[i].clone()) is .Some(s) { s } else { "" },
+        .Map(v) => if map_text(v[i].clone()) is .Some(s) { s } else { "" },
     }
 }

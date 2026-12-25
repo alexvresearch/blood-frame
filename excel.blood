@@ -1,0 +1,415 @@
+/// Excel `.xlsx` reading and writing. Files are ZIP archives of Office Open XML parts.
+namespace df
+
+/// Writes a one-sheet `.xlsx` workbook.
+pub fn Frame.to_excel(f: Frame) -> Vec<u8> {
+    let sheet = sheet_xml(f)
+    let files: Vec<(str, Vec<u8>)> = [
+        ("[Content_Types].xml", utf8(content_types())),
+        ("_rels/.rels", utf8(rels_root())),
+        ("xl/workbook.xml", utf8(workbook_xml())),
+        ("xl/_rels/workbook.xml.rels", utf8(workbook_rels())),
+        ("xl/worksheets/sheet1.xml", utf8(sheet)),
+    ]
+    zip_store(files)
+}
+
+/// Reads the first worksheet of an `.xlsx` file.
+pub fn read_excel(data: [u8]) -> Frame fails { Error } {
+    let files = zip_read(data)?
+    let .Some(sheet) = zip_find(files, "xl/worksheets/sheet1.xml") else { fail Error.BadArgument { name: "excel" } }
+    let xml = try { std.text.from_utf8_slice(sheet)? } catch { std.Malformed { .. } => fail Error.BadText { line: 0 } }
+    let shared = if zip_find(files, "xl/sharedStrings.xml") is .Some(raw) {
+        parse_shared(try { std.text.from_utf8_slice(raw)? } catch { std.Malformed { .. } => fail Error.BadText { line: 0 } })
+    } else { [] }
+    sheet_to_frame(xml, shared)?
+}
+
+priv fn utf8(s: str) -> Vec<u8> { let b: [u8] = s; [x for x in b] }
+priv fn content_types() -> str {
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>"
+}
+priv fn rels_root() -> str {
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
+}
+priv fn workbook_xml() -> str {
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
+}
+priv fn workbook_rels() -> str {
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>"
+}
+
+priv fn sheet_xml(f: Frame) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>"
+    out.push("<row r=\"1\">")
+    for i in 0..f.names.len() { put_cell(mut out, 1, i, f.names[i], true) }
+    out.push("</row>")
+    for r in 0..f.rows {
+        let excel_row = r + 2
+        out.push("<row r=\"$excel_row\">")
+        for c in 0..f.cols.len() {
+            if missing_at(f.cols[c], r) { continue }
+            let numeric = f.cols[c] is .F64(_) || f.cols[c] is .I64(_) || f.cols[c] is .Bool(_)
+            put_cell(mut out, excel_row, c, if f.cols[c] is .Bool(v) { if v[r] { "1" } else { "0" } } else { text_at(f.cols[c], r) }, !numeric)
+        }
+        out.push("</row>")
+    }
+    out.push("</sheetData></worksheet>")
+    move out
+}
+priv fn put_cell(mut out: str, row: u64, col: u64, value: str, text: bool) {
+    let ref_ = "${col_letter(col)}$row"
+    if text { out.push("<c r=\"$ref_\" t=\"inlineStr\"><is><t>${xml_esc(value)}</t></is></c>") }
+    else { out.push("<c r=\"$ref_\"><v>${xml_esc(value)}</v></c>") }
+}
+priv fn col_letter(i: u64) -> str {
+    let n = i
+    let s = ""
+    loop {
+        let ch = 65 + (n % 26)
+        let t = ""
+        std.text.push_scalar(mut t, ch.to_u32())
+        t.push(s)
+        s = move t
+        if n < 26 { break }
+        n = n / 26 - 1
+    }
+    move s
+}
+priv fn xml_esc(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+priv fn sheet_to_frame(xml: str, shared: [str]) -> Frame fails { Error } {
+    let rows = xml_rows(xml)
+    if rows.is_empty() { return Frame.new() }
+    let header = row_cells(rows[0], shared)
+    let width = header_width(header)
+    let names: Vec<str> = ["" for _ in 0..width]
+    for cell in header { if cell.0 < width { names[cell.0] = cell.1.clone() } }
+    let cols: Vec<Vec<str>> = [[] for _ in 0..width]
+    for r in 1..rows.len() {
+        let vals: Vec<str> = ["" for _ in 0..width]
+        for cell in row_cells(rows[r], shared) { if cell.0 < width { vals[cell.0] = cell.1.clone() } }
+        for i in 0..width { cols[i].push(vals[i].clone()) }
+    }
+    let out = Frame.new()
+    for i in 0..width {
+        let name = if names[i].is_empty() { "Unnamed: $i" } else { names[i].clone() }
+        append(mut out, name, parse_column(cols[i], false))?
+    }
+    move out
+}
+priv fn header_width(cells: [(u64, str)]) -> u64 {
+    let w: u64 = 0
+    for c in cells { if c.0 + 1 > w { w = c.0 + 1 } }
+    w
+}
+
+priv fn xml_rows(xml: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        let .Some(a) = find_tag(xml[at..], "<row") else { break }
+        let start = at + a
+        let .Some(b) = find_tag(xml[start..], "</row>") else { break }
+        out.push(xml[start..start + b + 6].clone())
+        at = start + b + 6
+    }
+    move out
+}
+priv fn row_cells(row: str, shared: [str]) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    let at: u64 = 0
+    loop {
+        let .Some(a) = find_tag(row[at..], "<c") else { break }
+        let start = at + a
+        let .Some(end) = cell_end(row[start..]) else { break }
+        let cell = row[start..start + end].clone()
+        out.push((col_of_ref(cell_ref(cell)), cell_value(cell, shared)))
+        at = start + end
+    }
+    move out
+}
+priv fn cell_end(after: str) -> Option<u64> {
+    if find_tag(after, "</c>") is .Some(e) { return .Some(e + 4) }
+    if find_tag(after, "/>") is .Some(e) { return .Some(e + 2) }
+    .None
+}
+priv fn cell_ref(cell: str) -> str {
+    let .Some(a) = find_tag(cell, "r=\"") else { return "" }
+    let rest = cell[a + 3..]
+    let .Some(b) = find_tag(rest, "\"") else { return "" }
+    rest[0..b].clone()
+}
+priv fn col_of_ref(r: str) -> u64 {
+    let b: [u8] = r
+    let n: u64 = 0
+    for x in b {
+        if x < 65 || x > 90 { break }
+        n = n * 26 + (x - 64).to_u64()
+    }
+    if n == 0 { 0 } else { n - 1 }
+}
+priv fn cell_value(cell: str, shared: [str]) -> str {
+    if cell.contains("t=\"s\"") {
+        if let_tag(cell, "v") is .Some(v) {
+            let i = std.num.parse_u64(v) ?? 0
+            if i < shared.len() { return shared[i].clone() }
+        }
+    }
+    if cell.contains("t=\"b\"") {
+        if let_tag(cell, "v") is .Some(v) { return if v == "1" { "true" } else { "false" } }
+    }
+    if let_tag(cell, "t") is .Some(v) { return xml_unesc(v) }
+    if let_tag(cell, "v") is .Some(v) { return v }
+    ""
+}
+priv fn let_tag(cell: str, tag: str) -> Option<str> {
+    let open = "<$tag"
+    let .Some(a) = find_tag(cell, open) else { return .None }
+    let rest = cell[a..]
+    let .Some(gt) = find_byte(rest, 62) else { return .None }
+    let body = rest[gt + 1..]
+    let close = "</$tag>"
+    let .Some(b) = find_tag(body, close) else { return .None }
+    .Some(body[0..b].clone())
+}
+priv fn parse_shared(xml: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        let .Some(a) = find_tag(xml[at..], "<si") else { break }
+        let start = at + a
+        let .Some(b) = find_tag(xml[start..], "</si>") else { break }
+        let block = xml[start..start + b].clone()
+        out.push(if let_tag(block, "t") is .Some(v) { xml_unesc(v) } else { "" })
+        at = start + b + 5
+    }
+    move out
+}
+priv fn xml_unesc(s: str) -> str {
+    s.replace("&quot;", "\"").replace("&gt;", ">").replace("&lt;", "<").replace("&amp;", "&")
+}
+priv fn find_tag(s: str, tag: str) -> Option<u64> { try { .Some(s.find(tag)?) } catch { NotFound { .. } => .None } }
+priv fn find_byte(s: str, b: u8) -> Option<u64> {
+    let raw: [u8] = s
+    for i in 0..raw.len() { if raw[i] == b { return .Some(i) } }
+    .None
+}
+
+priv fn zip_store(files: [(str, Vec<u8>)]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let central: Vec<u8> = []
+    for f in files {
+        let name: [u8] = f.0
+        let data = f.1
+        let crc = crc32(data)
+        let local = out.len()
+        put_sig(mut out, 0x04034B50)
+        put16(mut out, 20); put16(mut out, 0); put16(mut out, 0); put16(mut out, 0); put16(mut out, 0)
+        put32(mut out, crc); put32(mut out, data.len()); put32(mut out, data.len())
+        put16(mut out, name.len()); put16(mut out, 0)
+        for x in name { out.push(x) }
+        for x in data { out.push(x) }
+        put_sig(mut central, 0x02014B50)
+        put16(mut central, 20); put16(mut central, 20); put16(mut central, 0); put16(mut central, 0)
+        put16(mut central, 0); put16(mut central, 0)
+        put32(mut central, crc); put32(mut central, data.len()); put32(mut central, data.len())
+        put16(mut central, name.len()); put16(mut central, 0); put16(mut central, 0)
+        put16(mut central, 0); put16(mut central, 0); put32(mut central, 0); put32(mut central, local)
+        for x in name { central.push(x) }
+    }
+    let cd = out.len()
+    for x in central { out.push(x) }
+    put_sig(mut out, 0x06054B50)
+    put16(mut out, 0); put16(mut out, 0)
+    put16(mut out, files.len()); put16(mut out, files.len())
+    put32(mut out, central.len()); put32(mut out, cd); put16(mut out, 0)
+    move out
+}
+
+priv fn zip_read(data: [u8]) -> Vec<(str, Vec<u8>)> fails { Error } {
+    let eocd = find_eocd(data)?
+    let n = get16(data, eocd + 10)
+    let cd = get32(data, eocd + 16)
+    let out: Vec<(str, Vec<u8>)> = []
+    let at = cd
+    for _ in 0..n {
+        if at + 46 > data.len() || get32(data, at) != 0x02014B50 { fail Error.BadArgument { name: "excel" } }
+        let method = get16(data, at + 10)
+        let comp = get32(data, at + 20)
+        let nlen = get16(data, at + 28)
+        let xlen = get16(data, at + 30)
+        let clen = get16(data, at + 32)
+        let local = get32(data, at + 42)
+        if at + 46 + nlen > data.len() { fail Error.BadArgument { name: "excel" } }
+        let name = try { std.text.from_utf8_slice(data[at + 46..at + 46 + nlen])? } catch { std.Malformed { .. } => fail Error.BadText { line: 0 } }
+        if local + 30 > data.len() || get32(data, local) != 0x04034B50 { fail Error.BadArgument { name: "excel" } }
+        let ln = get16(data, local + 26)
+        let lx = get16(data, local + 28)
+        let payload_at = local + 30 + ln + lx
+        if payload_at + comp > data.len() { fail Error.BadArgument { name: "excel" } }
+        let payload = data[payload_at..payload_at + comp]
+        if method == 0 { out.push((name, [b for b in payload])) }
+        else if method == 8 { out.push((name, inflate_raw(payload)?)) }
+        else { fail Error.BadArgument { name: "excel" } }
+        at = at + 46 + nlen + xlen + clen
+    }
+    if out.is_empty() { fail Error.BadArgument { name: "excel" } }
+    move out
+}
+priv fn find_eocd(data: [u8]) -> u64 fails { Error } {
+    if data.len() < 22 { fail Error.BadArgument { name: "excel" } }
+    let i = data.len() - 22
+    loop {
+        if get32(data, i) == 0x06054B50 { return i }
+        if i == 0 { break }
+        i = i - 1
+        if data.len() - i > 22 + 65535 { break }
+    }
+    fail Error.BadArgument { name: "excel" }
+}
+priv fn zip_find(files: [(str, Vec<u8>)], name: str) -> Option<[u8]> {
+    for f in files { if f.0 == name { return .Some(f.1.view_of()) } }
+    .None
+}
+
+priv fn inflate_raw(src: [u8]) -> Vec<u8> fails { Error } {
+    let br = Bits { src, at: 0, bit: 0 }
+    let out: Vec<u8> = []
+    loop {
+        let last = take_bits(mut br, 1)?
+        let kind = take_bits(mut br, 2)?
+        if kind == 0 { inflate_stored(mut br, mut out)? }
+        else if kind == 1 { inflate_codes(mut br, mut out, fixed_lit()?, fixed_dist()?)? }
+        else if kind == 2 { inflate_dynamic(mut br, mut out)? }
+        else { fail Error.BadArgument { name: "excel" } }
+        if last == 1 { break }
+    }
+    move out
+}
+priv fn inflate_stored(mut br: Bits, mut out: Vec<u8>) fails { Error } {
+    br.bit = 0
+    if br.at + 4 > br.src.len() { fail Error.BadArgument { name: "excel" } }
+    let n = br.src[br.at].to_u64() | (br.src[br.at + 1].to_u64() << 8)
+    let inv = br.src[br.at + 2].to_u64() | (br.src[br.at + 3].to_u64() << 8)
+    if (n ^ 0xFFFF) != inv { fail Error.BadArgument { name: "excel" } }
+    br.at = br.at + 4
+    if br.at + n > br.src.len() { fail Error.BadArgument { name: "excel" } }
+    for k in 0..n { out.push(br.src[br.at + k]) }
+    br.at = br.at + n
+}
+priv struct Huff { counts: Vec<u64>, symbols: Vec<u64> }
+priv fn build_huff(lens: [u64]) -> Huff fails { Error } {
+    let counts: Vec<u64> = [0 for _ in 0..16]
+    for n in lens { if n > 15 { fail Error.BadArgument { name: "excel" } }; if n > 0 { counts[n] = counts[n] + 1 } }
+    let offs: Vec<u64> = [0 for _ in 0..16]
+    for i in 1..15 { offs[i + 1] = offs[i] + counts[i] }
+    let symbols: Vec<u64> = [0 for _ in 0..lens.len()]
+    for s in 0..lens.len() {
+        if lens[s] == 0 { continue }
+        symbols[offs[lens[s]]] = s
+        offs[lens[s]] = offs[lens[s]] + 1
+    }
+    Huff { counts: move counts, symbols: move symbols }
+}
+priv fn decode_huff(mut br: Bits, h: Huff) -> u64 fails { Error } {
+    let code: u64 = 0
+    let first: u64 = 0
+    let index: u64 = 0
+    for len in 1..16 {
+        code = code | take_bits(mut br, 1)?
+        let count = h.counts[len]
+        if code < first + count { return h.symbols[index + (code - first)] }
+        index = index + count
+        first = (first + count) << 1
+        code = code << 1
+    }
+    fail Error.BadArgument { name: "excel" }
+}
+priv fn fixed_lit() -> Huff fails { Error } {
+    let lens: Vec<u64> = [0 for _ in 0..288]
+    for i in 0..144 { lens[i] = 8 }
+    for i in 144..256 { lens[i] = 9 }
+    for i in 256..280 { lens[i] = 7 }
+    for i in 280..288 { lens[i] = 8 }
+    build_huff(lens)?
+}
+priv fn fixed_dist() -> Huff fails { Error } {
+    let lens: Vec<u64> = [5 for _ in 0..32]
+    build_huff(lens)?
+}
+priv fn inflate_dynamic(mut br: Bits, mut out: Vec<u8>) fails { Error } {
+    let hlit = take_bits(mut br, 5)? + 257
+    let hdist = take_bits(mut br, 5)? + 1
+    let hclen = take_bits(mut br, 4)? + 4
+    let order: [u64; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+    let clens: Vec<u64> = [0 for _ in 0..19]
+    for i in 0..hclen { clens[order[i]] = take_bits(mut br, 3)? }
+    let ch = build_huff(clens)?
+    let lens: Vec<u64> = []
+    while lens.len() < hlit + hdist {
+        let sym = decode_huff(mut br, ch.clone())?
+        if sym < 16 { lens.push(sym) }
+        else if sym == 16 {
+            if lens.is_empty() { fail Error.BadArgument { name: "excel" } }
+            let n = take_bits(mut br, 2)? + 3
+            let prev = lens[lens.len() - 1]
+            for _ in 0..n { lens.push(prev) }
+        } else if sym == 17 {
+            let n = take_bits(mut br, 3)? + 3
+            for _ in 0..n { lens.push(0) }
+        } else if sym == 18 {
+            let n = take_bits(mut br, 7)? + 11
+            for _ in 0..n { lens.push(0) }
+        } else { fail Error.BadArgument { name: "excel" } }
+    }
+    inflate_codes(mut br, mut out, build_huff(lens[0..hlit])?, build_huff(lens[hlit..hlit + hdist])?)?
+}
+priv fn inflate_codes(mut br: Bits, mut out: Vec<u8>, lit: Huff, dist: Huff) fails { Error } {
+    let len_base: [u64; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+    let len_extra: [u64; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+    let dist_base: [u64; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+    let dist_extra: [u64; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+    loop {
+        let sym = decode_huff(mut br, lit.clone())?
+        if sym < 256 { out.push(sym.to_u8()); continue }
+        if sym == 256 { return }
+        if sym > 285 { fail Error.BadArgument { name: "excel" } }
+        let li = sym - 257
+        let len = len_base[li] + take_bits(mut br, len_extra[li])?
+        let ds = decode_huff(mut br, dist.clone())?
+        if ds > 29 { fail Error.BadArgument { name: "excel" } }
+        let d = dist_base[ds] + take_bits(mut br, dist_extra[ds])?
+        if d == 0 || d > out.len() { fail Error.BadArgument { name: "excel" } }
+        for _ in 0..len { out.push(out[out.len() - d]) }
+    }
+}
+priv struct Bits { src: [u8], at: u64, bit: u64 }
+priv fn take_bits(mut b: Bits, n: u64) -> u64 fails { Error } {
+    let v: u64 = 0
+    for i in 0..n {
+        if b.at >= b.src.len() { fail Error.BadArgument { name: "excel" } }
+        let bit = (b.src[b.at].to_u64() >> b.bit) & 1
+        v = v | (bit << i)
+        b.bit = b.bit + 1
+        if b.bit == 8 { b.bit = 0; b.at = b.at + 1 }
+    }
+    v
+}
+
+priv fn crc32(data: [u8]) -> u64 {
+    let crc: u64 = 0xFFFFFFFF
+    for b in data {
+        crc = crc ^ b.to_u64()
+        for _ in 0..8 { crc = if crc & 1 == 1 { (crc >> 1) ^ 0xEDB88320 } else { crc >> 1 } }
+    }
+    crc ^ 0xFFFFFFFF
+}
+priv fn put_sig(mut out: Vec<u8>, x: u64) { put32(mut out, x) }
+priv fn put16(mut out: Vec<u8>, x: u64) { out.push(low8(x)); out.push(low8(x >> 8)) }
+priv fn put32(mut out: Vec<u8>, x: u64) { put16(mut out, x); put16(mut out, x >> 16) }
+priv fn get16(b: [u8], at: u64) -> u64 { b[at].to_u64() | (b[at + 1].to_u64() << 8) }
+priv fn get32(b: [u8], at: u64) -> u64 { get16(b, at) | (get16(b, at + 2) << 16) }
+priv fn low8(x: u64) -> u8 { (x & 255).to_u8() }

@@ -191,12 +191,8 @@ pub fn Frame.explode(f: Frame, name: str, sep: str = ",") -> Frame fails { Error
             pieces.push(.Some(part.clone()))
         }
     }
-    let out = Frame.new()
-    for k in 0..f.names.len() {
-        let c = if k == idx { Column.Str(pieces.clone()) } else { take_rows(f.cols[k], src_rows) }
-        append(mut out, f.names[k], move c)?
-    }
-    out.rows = src_rows.len()
+    let out = pick_rows(f, src_rows)
+    out.cols[idx] = Column.Str(move pieces)
     move out
 }
 
@@ -222,20 +218,17 @@ pub fn Frame.to_dict(f: Frame) -> Vec<(str, Column)> {
 pub fn Frame.memory_usage(f: Frame) -> Frame {
     let sizes: Vec<i64> = []
     for c in f.cols {
-        let bytes: u64 = match c {
-            .F64(v) => v.len() * 8,
-            .I64(v) => v.len() * 8,
-            .Time(v) => v.len() * 8,
-            .Bool(v) => v.len(),
-            .Str(v) => {
-                let s: u64 = 0
-                for x in v { if x is .Some(w) { s += w.len() } }
-                s
-            }
-        }
+        let bytes: u64 = c.nbytes()
         sizes.push(bytes.to_i64())
     }
-    Frame { names: ["column", "bytes"], cols: [text(f.names), Column.I64(move sizes)], rows: f.names.len() }
+    Frame {
+        names: ["column", "bytes"],
+        cols: [text(f.names), Column.I64(move sizes)],
+        rows: f.names.len(),
+        index: range_index(f.names.len()),
+        col_keys: [],
+        col_level_names: [],
+    }
 }
 
 /// Formats the table as a GitHub-flavored Markdown table (`DataFrame.to_markdown`).
