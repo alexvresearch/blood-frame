@@ -62,7 +62,7 @@ test "nested lists explode and struct fields" {
     let rec = map_column([.Some([("k", "v")]), .None])
     assert rec.map_get("k")? == Column.Str([.Some("v"), .None])
     let nested = read_json_nested("[{\"a\":1,\"tags\":[\"x\",\"y\"]},{\"a\":2,\"tags\":null}]")?
-    assert nested.column("tags")?.dtype() == "list"
+    assert nested.column("tags")?.dtype() == "object"
 }
 
 test "parquet round trip" {
@@ -176,12 +176,13 @@ test "excel dates sheets and nested json" {
     assert nohead.names() == ["Unnamed: 0", "Unnamed: 1"]
     assert nohead.rows() == 2
     let nested = read_json_nested("[{\"a\":1,\"tags\":[\"x\",{\"k\":2}]},{\"a\":2,\"tags\":null}]")?
-    assert nested.column("tags")?.dtype() == "list"
+    assert nested.column("tags")?.dtype() == "object"
     let js = nested.to_json()
     assert js.contains("[\"x\",{\"k\":2}]") || js.contains("[\"x\", {\"k\":2}]")
     let rec = read_json_nested("[{\"id\":1,\"info\":{\"city\":\"Oslo\",\"n\":3}}]")?
     let flat = rec.json_normalize()?
     assert flat.column("info.city")? == text(["Oslo"])
+    assert flat.column("info.n")? == Column.I64([3])
 }
 
 test "hash merge and unique ints keep pandas row order" {

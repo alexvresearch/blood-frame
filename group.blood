@@ -80,6 +80,7 @@ priv fn codes(c: Column) -> Vec<u64> {
         .Str(v) => codes_of<Option<str>>(v),
         .List(v) => { let keys: Vec<Option<str>> = [list_text(x.clone()) for x in v]; codes_of<Option<str>>(keys) },
         .Map(v) => { let keys: Vec<Option<str>> = [map_text(x.clone()) for x in v]; codes_of<Option<str>>(keys) },
+        .Nest(v) => { let keys: Vec<Option<str>> = [nest_cell_text(x.clone()) for x in v]; codes_of<Option<str>>(keys) },
         .Bool(v) => { let keys: Vec<i64> = [if x { 1 } else { 0 } for x in v]; codes_of_ints(keys) }
     }
 }

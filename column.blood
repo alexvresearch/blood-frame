@@ -35,6 +35,20 @@ pub enum Column {
     List(Vec<Option<Vec<str>>>),
     /// Nested records. `None` is a missing cell.
     Map(Vec<Option<Vec<(str, str)>>>),
+    /// Nested JSON values that keep numbers, booleans, lists, and objects.
+    Nest(Vec<Option<Nest>>),
+}
+
+/// One nested JSON value.
+@derive(std.Eq, std.Show)
+pub enum Nest {
+    Null,
+    Flag(bool),
+    Int(i64),
+    Num(f64),
+    Text(str),
+    Arr(Vec<Nest>),
+    Obj(Vec<(str, Nest)>),
 }
 
 /// A text column with nothing missing.
@@ -51,6 +65,7 @@ pub fn Column.len(c: Column) -> u64 {
         .Cat(k) => k.codes.len(),
         .List(v) => v.len(),
         .Map(v) => v.len(),
+        .Nest(v) => v.len(),
     }
 }
 
@@ -66,6 +81,7 @@ pub fn Column.dtype(c: Column) -> str {
         .Cat(_) => "category",
         .List(_) => "list",
         .Map(_) => "struct",
+        .Nest(_) => "object",
     }
 }
 
@@ -81,6 +97,7 @@ priv fn take_rows(c: Column, rows: [u64]) -> Column {
         .Cat(k) => Column.Cat(CatCol { codes: [k.codes[i] for i in rows], categories: k.categories.clone(), ordered: k.ordered }),
         .List(v) => Column.List([v[i].clone() for i in rows]),
         .Map(v) => Column.Map([v[i].clone() for i in rows]),
+        .Nest(v) => Column.Nest([v[i].clone() for i in rows]),
     }
 }
 
@@ -105,6 +122,7 @@ priv fn take_or_missing(c: Column, rows: [u64]) -> Column {
         .Cat(k) => Column.Cat(CatCol { codes: [if i == NONE { -1 } else { k.codes[i] } for i in rows], categories: k.categories.clone(), ordered: k.ordered }),
         .List(v) => Column.List([if i == NONE { Option.None } else { v[i].clone() } for i in rows]),
         .Map(v) => Column.Map([if i == NONE { Option.None } else { v[i].clone() } for i in rows]),
+        .Nest(v) => Column.Nest([if i == NONE { Option.None } else { v[i].clone() } for i in rows]),
         _ => {
             let v = c.numbers() ?? []
             Column.F64([if i == NONE { std.f64.NAN } else { v[i] } for i in rows])
@@ -119,7 +137,7 @@ pub fn Column.numbers(c: Column) -> Option<Vec<f64>> {
         .I64(v) => .Some([x.to_f64() for x in v]),
         .Bool(v) => .Some([if x { 1.0 } else { 0.0 } for x in v]),
         .Cat(k) => .Some([if x < 0 { std.f64.NAN } else { x.to_f64() } for x in k.codes]),
-        .Str(_) | .Time(_) | .Tz(_) | .List(_) | .Map(_) => .None,
+        .Str(_) | .Time(_) | .Tz(_) | .List(_) | .Map(_) | .Nest(_) => .None,
     }
 }
 
@@ -139,6 +157,7 @@ priv fn missing_at(c: Column, i: u64) -> bool {
         .Cat(k) => k.codes[i] < 0,
         .List(v) => v[i].is_none(),
         .Map(v) => v[i].is_none(),
+        .Nest(v) => v[i].is_none(),
         .I64(_) | .Bool(_) => false,
     }
 }
@@ -175,6 +194,7 @@ priv fn cmp_at(c: Column, a: u64, b: u64) -> Ordering {
         .Str(v) => cmp_opt_str(v[a].clone(), v[b].clone()),
         .List(v) => cmp_opt_str(list_text(v[a].clone()), list_text(v[b].clone())),
         .Map(v) => cmp_opt_str(map_text(v[a].clone()), map_text(v[b].clone())),
+        .Nest(v) => cmp_opt_str(nest_cell_text(v[a].clone()), nest_cell_text(v[b].clone())),
     }
 }
 priv fn time_key(t: i64) -> u64 { if t == NAT { u64.MAX } else { t.to_u64() ^ (1u64 << 63) } }
@@ -200,7 +220,7 @@ priv fn sort_keys(c: Column) -> Option<Vec<u64>> {
         .Time(v) => .Some([time_key(x) for x in v]),
         .Tz(z) => .Some([time_key(x) for x in z.utc]),
         .Cat(k) => if k.ordered { .Some([if x < 0 { u64.MAX } else { x.to_u64() } for x in k.codes]) } else { .None },
-        .Str(_) | .List(_) | .Map(_) => .None,
+        .Str(_) | .List(_) | .Map(_) | .Nest(_) => .None,
     }
 }
 priv fn float_sort_key(x: f64) -> u64 {
@@ -291,6 +311,7 @@ priv fn joined(cols: [Column], name: str) -> Column fails { Error } {
             }
             .List(_) => { let out: Vec<Option<Vec<str>>> = []; for c in cols { if c is .List(v) { for x in v { out.push(x.clone()) } } }; return Column.List(move out) }
             .Map(_) => { let out: Vec<Option<Vec<(str, str)>>> = []; for c in cols { if c is .Map(v) { for x in v { out.push(x.clone()) } } }; return Column.Map(move out) }
+            .Nest(_) => { let out: Vec<Option<Nest>> = []; for c in cols { if c is .Nest(v) { for x in v { out.push(x.clone()) } } }; return Column.Nest(move out) }
             .F64(_) => {}
         }
     }
@@ -329,5 +350,28 @@ priv fn text_at(c: Column, i: u64) -> str {
         .Cat(k) => if cat_label(k, i) is .Some(s) { s } else { "" },
         .List(v) => if list_text(v[i].clone()) is .Some(s) { s } else { "" },
         .Map(v) => if map_text(v[i].clone()) is .Some(s) { s } else { "" },
+        .Nest(v) => if nest_cell_text(v[i].clone()) is .Some(s) { s } else { "" },
+    }
+}
+
+priv fn nest_cell_text(v: Option<Nest>) -> Option<str> {
+    let .Some(n) = v else { return .None }
+    .Some(nest_encode(n))
+}
+priv fn nest_encode(n: Nest) -> str {
+    match n {
+        .Null => "null",
+        .Flag(b) => if b { "true" } else { "false" },
+        .Int(x) => "$x",
+        .Num(x) => if x != x { "null" } else { "$x" },
+        .Text(s) => quoted(s),
+        .Arr(items) => {
+            let parts: Vec<str> = [nest_encode(x) for x in items]
+            "[${std.text.join(parts, ",")}]"
+        }
+        .Obj(pairs) => {
+            let parts: Vec<str> = ["${quoted(p.0)}:${nest_encode(p.1)}" for p in pairs]
+            "{${std.text.join(parts, ",")}}"
+        }
     }
 }

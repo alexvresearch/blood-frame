@@ -48,6 +48,7 @@ priv fn json_at(c: Column, i: u64) -> str {
         .Str(_) | .Cat(_) => quoted(text_at(c, i)),
         .List(v) => json_list(v[i].clone()),
         .Map(v) => json_map(v[i].clone()),
+        .Nest(v) => if v[i] is .Some(n) { nest_encode(n) } else { "null" },
         .I64(_) => text_at(c, i),
     }
 }

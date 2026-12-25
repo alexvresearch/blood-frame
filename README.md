@@ -12,4 +12,4 @@ Tables keep a row index: the default `RangeIndex`, a labelled `Index`, or a `Mul
 
 Inner, left, and right merges use a hash join. `drop_duplicates` on one `int64` column uses a hash set. `filter` gathers kept rows in one pass.
 
-Time zones use the IANA names, POSIX rules, and TZif transition history from the installed time zone database, plus UTC and fixed offsets. `read_json` keeps nested lists and objects. `json_normalize` flattens struct columns. Excel styles beyond date formats, LZO/Brotli/LZ4 Parquet, and nested Parquet MAP schemas are still missing. This is not a complete pandas API.
+Time zones use the IANA names, POSIX rules, and TZif transition history from the installed time zone database, plus UTC and fixed offsets. `read_json_nested` keeps nested lists and objects as typed values, including numbers and booleans. `json_normalize` flattens struct columns. Excel styles beyond date formats and Brotli Parquet are still missing. This is not a complete pandas API.

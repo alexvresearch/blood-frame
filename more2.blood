@@ -54,6 +54,11 @@ pub fn Column.nbytes(c: Column) -> u64 {
             for x in v { if x is .Some(items) { for p in items { s += p.0.len() + p.1.len() } } }
             s
         }
+        .Nest(v) => {
+            let s: u64 = 0
+            for x in v { if x is .Some(n) { s += nest_encode(n).len() } }
+            s
+        }
     }
 }
 
