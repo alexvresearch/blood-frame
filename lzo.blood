@@ -13,6 +13,8 @@ priv fn lzo_decompress(src: [u8], want: u64) -> Vec<u8> fails { Error } {
         for i in 0..n { out.push(src[ip + i]) }
         ip = ip + n
         if n < 4 { t = src[ip].to_u64(); ip = ip + 1 } else { t = 0 }
+    } else if t != 0 {
+        ip = ip + 1
     }
     loop {
         if t == 0 {
@@ -61,7 +63,7 @@ priv fn lzo_decompress(src: [u8], want: u64) -> Vec<u8> fails { Error } {
             ip = ip + 1
             let n = (t >> 5) + 1
             lzo_copy(mut out, dist, n)?
-            t = (src[ip - 1] & 3).to_u64()
+            t = t & 3
         } else if t >= 32 {
             let n0 = t & 31
             let n = if n0 == 0 {
@@ -119,7 +121,10 @@ priv fn lzo_decompress(src: [u8], want: u64) -> Vec<u8> fails { Error } {
 
 priv fn lzo_copy(mut out: Vec<u8>, dist: u64, n: u64) fails { Error } {
     if dist == 0 || dist > out.len() { fail Error.BadArgument { name: "lzo" } }
-    for _ in 0..n { out.push(out[out.len() - dist]) }
+    for _ in 0..n {
+        let b = out[out.len() - dist]
+        out.push(b)
+    }
 }
 
 priv fn lzo_hadoop_decompress(src: [u8], want: u64) -> Vec<u8> fails { Error } {
@@ -142,7 +147,7 @@ priv fn lzo_hadoop_decompress(src: [u8], want: u64) -> Vec<u8> fails { Error } {
     lzo_decompress(src, want)?
 }
 
-/// Literal-only LZO1X. Enough for a round trip; matches are left to other writers.
+/// LZO1X-1: hash for 4-byte matches, then M2/M3/M4 copies. Short tails stay literals.
 priv fn lzo_compress(src: [u8]) -> Vec<u8> {
     let out: Vec<u8> = []
     let n = src.len()
@@ -150,29 +155,118 @@ priv fn lzo_compress(src: [u8]) -> Vec<u8> {
         out.push(17); out.push(0); out.push(0)
         return move out
     }
-    let first = if n <= 238 { n } else { if n - 238 >= 4 { 238 } else { n - 4 } }
-    if first > 0 && first <= 238 && (n <= 238 || first >= 4) {
-        out.push((17 + first).to_u8())
-        for i in 0..first { out.push(src[i]) }
+    let table: Vec<u64> = [u64.MAX for _ in 0..16384]
+    let pending: u64 = 0
+    let i: u64 = 0
+    while i < 4 && i < n {
+        if i + 4 <= n { table[lzo_hash(src, i)] = i }
+        i = i + 1
     }
-    let at = first
-    while at < n {
-        let left = n - at
-        if left < 4 { break }
-        if left <= 18 {
-            out.push((left - 3).to_u8())
+    let matched = false
+    let trail_at: u64 = 0
+    while i + 4 <= n {
+        let h = lzo_hash(src, i)
+        let prev = table[h]
+        table[h] = i
+        if prev != u64.MAX && i > prev && i - prev <= 49151 && lzo_same4(src, prev, i) {
+            let mlen: u64 = 4
+            while i + mlen < n && src[prev + mlen] == src[i + mlen] { mlen = mlen + 1 }
+            lzo_put_literals(mut out, src, pending, i, matched, trail_at)
+            trail_at = lzo_put_match(mut out, i - prev, mlen)
+            matched = true
+            i = i + mlen
+            pending = i
         } else {
-            out.push(0)
-            let extra = left - 18
-            let z = extra
-            while z > 255 { out.push(0); z = z - 255 }
-            out.push(z.to_u8())
+            i = i + 1
         }
-        for i in 0..left { out.push(src[at + i]) }
-        at = n
     }
+    lzo_put_tail(mut out, src, pending, n, matched, trail_at)
     out.push(17); out.push(0); out.push(0)
     move out
+}
+
+priv fn lzo_hash(src: [u8], i: u64) -> u64 {
+    let dv = src[i].to_u64() | (src[i + 1].to_u64() << 8) | (src[i + 2].to_u64() << 16) | (src[i + 3].to_u64() << 24)
+    (((dv * 405447837) & 4294967295) >> 18) & 16383
+}
+
+priv fn lzo_same4(src: [u8], a: u64, b: u64) -> bool {
+    src[a] == src[b] && src[a + 1] == src[b + 1] && src[a + 2] == src[b + 2] && src[a + 3] == src[b + 3]
+}
+
+priv fn lzo_put_long_lits(mut out: Vec<u8>, n: u64) {
+    if n <= 18 {
+        out.push((n - 3).to_u8())
+        return
+    }
+    out.push(0)
+    let extra = n - 18
+    while extra > 255 { out.push(0); extra = extra - 255 }
+    out.push(extra.to_u8())
+}
+
+priv fn lzo_copy_src(mut out: Vec<u8>, src: [u8], from: u64, to: u64) {
+    for i in from..to { out.push(src[i]) }
+}
+
+priv fn lzo_put_literals(mut out: Vec<u8>, src: [u8], from: u64, to: u64, matched: bool, trail_at: u64) {
+    let n = to - from
+    if n == 0 { return }
+    if n <= 3 {
+        if matched { out[trail_at] = out[trail_at] | n.to_u8() }
+        else { out.push((17 + n).to_u8()) }
+        lzo_copy_src(mut out, src, from, to)
+        return
+    }
+    lzo_put_long_lits(mut out, n)
+    lzo_copy_src(mut out, src, from, to)
+}
+
+priv fn lzo_put_tail(mut out: Vec<u8>, src: [u8], from: u64, n: u64, matched: bool, trail_at: u64) {
+    let left = n - from
+    if left == 0 { return }
+    if !matched && left <= 238 {
+        out.push((17 + left).to_u8())
+        lzo_copy_src(mut out, src, from, n)
+        return
+    }
+    lzo_put_literals(mut out, src, from, n, matched, trail_at)
+}
+
+/// Writes one match. Returns the index of the byte whose low two bits hold later literals.
+priv fn lzo_put_match(mut out: Vec<u8>, dist: u64, mlen: u64) -> u64 {
+    if mlen <= 8 && dist <= 2048 {
+        let off = dist - 1
+        out.push((((mlen - 1) << 5) | ((off & 7) << 2)).to_u8())
+        out.push((off >> 3).to_u8())
+        return out.len() - 2
+    }
+    if dist <= 16384 {
+        let off = dist - 1
+        if mlen <= 33 {
+            out.push((32 | (mlen - 2)).to_u8())
+        } else {
+            out.push(32)
+            let extra = mlen - 33
+            while extra > 255 { out.push(0); extra = extra - 255 }
+            out.push(extra.to_u8())
+        }
+        out.push(((off << 2) & 255).to_u8())
+        out.push((off >> 6).to_u8())
+        return out.len() - 2
+    }
+    let off = dist - 16384
+    if mlen <= 9 {
+        out.push((16 | ((off >> 11) & 8) | (mlen - 2)).to_u8())
+    } else {
+        out.push((16 | ((off >> 11) & 8)).to_u8())
+        let extra = mlen - 9
+        while extra > 255 { out.push(0); extra = extra - 255 }
+        out.push(extra.to_u8())
+    }
+    out.push(((off << 2) & 255).to_u8())
+    out.push((off >> 6).to_u8())
+    out.len() - 2
 }
 
 priv fn lzo_hadoop_compress(src: [u8]) -> Vec<u8> {

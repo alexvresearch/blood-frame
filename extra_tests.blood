@@ -219,3 +219,13 @@ test "frame reductions and column math match pandas shapes" {
     let added = f.assign("z", .I64([9, 8, 7]))?
     assert added.column("z")? == Column.I64([9, 8, 7])
 }
+
+test "lzo write uses matches and still round trips" {
+    let words: Vec<Option<str>> = [Option.Some("repeat-the-same-page-text") for _ in 0..40]
+    let f = Frame.new().with("s", Column.Str(move words))?
+    let packed = f.to_parquet_codec("lzo")?
+    let raw = f.to_parquet_codec("uncompressed")?
+    assert packed.len() < raw.len()
+    let pq = read_parquet(packed)?
+    assert pq.column("s")? == f.column("s")?
+}
