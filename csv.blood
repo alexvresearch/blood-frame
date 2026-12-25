@@ -61,54 +61,76 @@ priv fn parse_column(cells: [str], blanks_only: bool) -> Column {
 /// short records are filled with missing values and long ones are an error; a repeated name
 /// gets `.1`, `.2` and so on. Without `keep_default_na` only empty cells are missing, and not
 /// words such as `NA`. The columns in `parse_dates` are read as times.
-pub fn read_csv(data: [u8], opts: csv.Options = csv.Options.rfc4180(), parse_dates: [str] = NO_NAMES, keep_default_na: bool = true) -> Frame
+pub fn read_csv(data: [u8], opts: csv.Options = csv.Options.rfc4180(), parse_dates: [str] = NO_NAMES, keep_default_na: bool = true, skiprows: u64 = 0, nrows: Option<u64> = .None, usecols: [str] = NO_NAMES, skipfooter: u64 = 0, index_col: Option<str> = .None, header: bool = true) -> Frame
     fails { Error, csv.Error }
 {
     let cur = csv.Cursor.new(csv.bom_len(data), 1)
     let rec = csv.OwnedRecord.new()
-    let names: Vec<str> = []
-    let cells: Vec<Vec<str>> = []
-    let rows: u64 = 0
+    let records: Vec<Vec<str>> = []
+    let lines: Vec<u64> = []
     loop {
-        // `row.line` is where the next record starts, so note where this one does.
         let line = cur.line
         let .Some(row) = cur.next_record(data, opts, mut rec)? else { break }
         if row.fields == 0 { continue }
-        let header = names.is_empty()
-        if !header && row.fields > names.len() {
-            fail Error.RaggedRow { line, expected: names.len(), actual: row.fields }
-        }
+        let fields: Vec<str> = []
         for i in 0..row.fields {
             let text = try { std.text.from_utf8_slice(rec.field(i))? } catch {
                 std.Malformed { .. } => fail Error.BadText { line },
             }
-            if header {
-                let name = if text.is_empty() { "Unnamed: $i" } else { text.clone() }
-                let base = name.clone()
-                let k: u64 = 0
-                while names.contains(name) { k = k + 1; name = "$base.$k" }
-                names.push(move name)
-                cells.push([])
-            } else {
-                cells[i].push(move text)
-            }
+            fields.push(text.clone())
         }
-        if !header {
-            for i in row.fields..names.len() { cells[i].push("") }
-            rows = rows + 1
-        }
+        records.push(move fields)
+        lines.push(line)
     }
+    if skiprows >= records.len() {
+        return Frame { names: [], cols: [], rows: 0, index: range_index(0), col_keys: [], col_level_names: [] }
+    }
+    let body: Vec<Vec<str>> = [records[i].clone() for i in skiprows..records.len()]
+    let body_lines: Vec<u64> = [lines[i] for i in skiprows..records.len()]
+    let names: Vec<str> = []
+    let data_from: u64 = 0
+    if header {
+        if body.is_empty() {
+            return Frame { names: [], cols: [], rows: 0, index: range_index(0), col_keys: [], col_level_names: [] }
+        }
+        for i in 0..body[0].len() {
+            let text = body[0][i].clone()
+            let name = if text.is_empty() { "Unnamed: $i" } else { text }
+            let base = name.clone()
+            let k: u64 = 0
+            while names.contains(name) { k = k + 1; name = "$base.$k" }
+            names.push(move name)
+        }
+        data_from = 1
+    } else if !body.is_empty() {
+        for i in 0..body[0].len() { names.push("$i") }
+    }
+    let cells: Vec<Vec<str>> = [[] for _ in 0..names.len()]
+    let rows: u64 = 0
+    for r in data_from..body.len() {
+        let fields = body[r].clone()
+        if fields.len() > names.len() {
+            fail Error.RaggedRow { line: body_lines[r], expected: names.len(), actual: fields.len() }
+        }
+        for i in 0..fields.len() { cells[i].push(fields[i].clone()) }
+        for i in fields.len()..names.len() { cells[i].push("") }
+        rows = rows + 1
+    }
+    let keep = if skipfooter >= rows { 0 } else { rows - skipfooter }
+    let take = if nrows is .Some(n) { std.num.min(n, keep) } else { keep }
     let cols: Vec<Column> = []
     for i in 0..cells.len() {
-        let c = parse_column(cells[i], !keep_default_na)
+        let cut = [cells[i][k].clone() for k in 0..take]
+        let c = parse_column(cut, !keep_default_na)
         if has(parse_dates, names[i]) {
-            // A column of nothing but gaps was read as numbers.
-            c = if c.count() == 0 { Column.Time([NAT for _ in 0..rows]) } else { c.to_datetime()? }
+            c = if c.count() == 0 { Column.Time([NAT for _ in 0..take]) } else { c.to_datetime()? }
         }
         cols.push(move c)
     }
-    let out = Frame { names: move names, cols: move cols, rows, index: range_index(rows), col_keys: [], col_level_names: [] }
+    let out = Frame { names: move names, cols: move cols, rows: take, index: range_index(take), col_keys: [], col_level_names: [] }
     for name in parse_dates { let _ = index_of(out, name)? }
+    if index_col is .Some(label) { out = out.set_index([label.clone()])? }
+    if !usecols.is_empty() { out = out.select(usecols)? }
     move out
 }
 

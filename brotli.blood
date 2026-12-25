@@ -573,22 +573,3 @@ priv fn bw_bytes(bits: [u64]) -> Vec<u8> {
     move out
 }
 
-/// Valid Brotli made of uncompressed meta-blocks.
-priv fn brotli_compress(src: [u8]) -> Vec<u8> {
-    let bits: Vec<u64> = []
-    bw_bits(mut bits, 0, 1)
-    let at: u64 = 0
-    while at < src.len() {
-        let n = std.num.min(src.len() - at, 65536)
-        bw_bits(mut bits, 0, 1)
-        bw_bits(mut bits, 0, 2)
-        bw_bits(mut bits, n - 1, 16)
-        bw_bits(mut bits, 1, 1)
-        while bits.len() % 8 != 0 { bits.push(0) }
-        for i in 0..n { bw_bits(mut bits, src[at + i].to_u64(), 8) }
-        at = at + n
-    }
-    bw_bits(mut bits, 1, 1)
-    bw_bits(mut bits, 1, 1)
-    bw_bytes(bits)
-}

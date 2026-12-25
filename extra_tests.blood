@@ -272,6 +272,10 @@ test "brotli writer output decompresses and parquet brotli round trips" {
     let raw: [u8] = text
     let packed = brotli_compress(raw)
     assert brotli_decompress(packed, raw.len())? == [b for b in raw]
+    let repeated: [u8] = "brotli-page-text-brotli-page-text-brotli-page-text-brotli-page-text"
+    let tight = brotli_compress(repeated)
+    assert tight.len() < repeated.len()
+    assert brotli_decompress(tight, repeated.len())? == [b for b in repeated]
     let py5: [u8] = [0x1b, 0x1c, 0x00, 0x00, 0x24, 0x40, 0x6a, 0x10, 0x66, 0xea, 0xf0, 0x9c, 0x1e]
     assert brotli_decompress(py5, raw.len())? == [b for b in raw]
     let py9: [u8] = [0x1b, 0xef, 0x05, 0x00, 0x04, 0x36, 0xc6, 0xd6, 0x75, 0xdf, 0x20, 0x82, 0x4e, 0xc1, 0x06, 0x9c, 0x00, 0x24, 0x18, 0xc8, 0x80, 0x89, 0xd3, 0xb0, 0x31, 0x86, 0xe7, 0xd8, 0x08, 0x1a, 0xa7, 0x34, 0x82, 0x68, 0x5f, 0x2f, 0x8e, 0x66, 0x1e, 0x3c, 0xdd, 0x18, 0x4f, 0x98, 0x09]
@@ -307,4 +311,35 @@ test "frame cumprod interpolate where rolling and reductions" {
     assert f.isnull()?.column("x")? == Column.Bool([false, true, false, false])
     let skews = f.skew()?
     assert skews.rows() == 1
+}
+
+test "frame arithmetic comparisons csv options and modes" {
+    let f = Frame.new().with("x", .I64([1, 2, 3]))?.with("y", .F64([4.0, std.f64.NAN, 6.0]))?
+    let g = Frame.new().with("x", .I64([10, 20, 30]))?.with("z", .I64([1, 1, 1]))?
+    let sum = f.add(g)?
+    assert sum.numbers("x")? == [11.0, 22.0, 33.0]
+    let ys = sum.numbers("y")?
+    assert ys[0] != ys[0]
+    assert sum.numbers("z")?[0] != sum.numbers("z")?[0]
+    assert f.add_num(2.0)?.column("x")? == Column.I64([3, 4, 5])
+    assert f.mul_num(2.0)?.numbers("y")?[0] == 8.0
+    let same = f.eq(f)?
+    assert same.column("x")? == Column.Bool([true, true, true])
+    assert f.gt_num(1.0)?.column("x")? == Column.Bool([false, true, true])
+    let modes = Frame.new().with("x", .I64([1, 2, 2, 3]))?.mode()?
+    assert modes.column("x")? == Column.I64([2])
+    assert f.isin_col("x", .I64([2, 9]))? == [false, true, false]
+    assert f.between_col("x", 2.0, 3.0)? == [false, true, true]
+    let replaced = f.where_other([true, false, true], 0.0)?
+    assert replaced.numbers("x")? == [1.0, 0.0, 3.0]
+    let rawcsv = "skip\ncity,n\nOslo,1\nRome,2\nLima,3\nQuito,4\n"
+    let only_n: [str] = ["n"]
+    let cut = read_csv(rawcsv, csv.Options.rfc4180(), NO_NAMES, true, 1, .Some(2), only_n, 1)?
+    assert cut.names() == ["n"] && cut.column("n")? == Column.I64([1, 2])
+    let foot = read_csv("city,n\nOslo,1\nRome,2\nLima,3\n", csv.Options.rfc4180(), NO_NAMES, true, 0, .None, NO_NAMES, 1)?
+    assert foot.rows() == 2 && foot.column("city")? == text(["Oslo", "Rome"])
+    let indexed = read_csv("city,n\nOslo,1\nRome,2\n", csv.Options.rfc4180(), NO_NAMES, true, 0, .None, NO_NAMES, 0, .Some("city"))?
+    assert indexed.names() == ["n"] && indexed.index_at(0)? == "Oslo"
+    let counts = Column.I64([2, 1, 2]).value_counts()?
+    assert counts.column("count")? == Column.I64([2, 1])
 }

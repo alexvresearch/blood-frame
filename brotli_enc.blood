@@ -1,0 +1,397 @@
+/// Brotli compressor: greedy LZ77 matches, then Huffman-coded compressed meta-blocks.
+namespace df
+
+priv fn brotli_store(src: [u8]) -> Vec<u8> {
+    let bits: Vec<u64> = []
+    bw_bits(mut bits, 0, 1)
+    let at: u64 = 0
+    while at < src.len() {
+        let n = std.num.min(src.len() - at, 65536)
+        bw_bits(mut bits, 0, 1)
+        bw_bits(mut bits, 0, 2)
+        bw_bits(mut bits, n - 1, 16)
+        bw_bits(mut bits, 1, 1)
+        while bits.len() % 8 != 0 { bits.push(0) }
+        for i in 0..n { bw_bits(mut bits, src[at + i].to_u64(), 8) }
+        at = at + n
+    }
+    bw_bits(mut bits, 1, 1)
+    bw_bits(mut bits, 1, 1)
+    bw_bytes(bits)
+}
+
+priv fn used_count(freq: [u64]) -> u64 {
+    let n: u64 = 0
+    for x in freq { if x > 0 { n = n + 1 } }
+    n
+}
+
+priv fn only_symbol(freq: [u64]) -> u64 {
+    for i in 0..freq.len() { if freq[i] > 0 { return i } }
+    0
+}
+
+/// Length-limited Huffman lengths. Unused symbols stay 0.
+priv fn huff_lengths(freq_in: [u64], limit: u64) -> Vec<u64> fails { Error } {
+    let freq: Vec<u64> = [x for x in freq_in]
+    let lens: Vec<u64> = [0 for _ in 0..freq.len()]
+    let used = used_count(freq)
+    if used == 0 { fail brotli_fail() }
+    if used == 1 { lens[only_symbol(freq)] = 1; return move lens }
+    let round: u64 = 0
+    loop {
+        let nf: Vec<u64> = []
+        let nl: Vec<i64> = []
+        let nr: Vec<i64> = []
+        let live: Vec<bool> = []
+        for i in 0..freq.len() {
+            if freq[i] == 0 { continue }
+            nf.push(freq[i])
+            nl.push(-1)
+            nr.push(-1)
+            live.push(true)
+        }
+        while true {
+            let a: i64 = -1
+            let b: i64 = -1
+            for i in 0..live.len() {
+                if !live[i] { continue }
+                if a < 0 || nf[i] < nf[a.to_u64()] || (nf[i] == nf[a.to_u64()] && i < a.to_u64()) { b = a; a = i.to_i64() }
+                else if b < 0 || nf[i] < nf[b.to_u64()] { b = i.to_i64() }
+            }
+            if b < 0 { break }
+            live[a.to_u64()] = false
+            live[b.to_u64()] = false
+            nf.push(nf[a.to_u64()] + nf[b.to_u64()])
+            nl.push(a)
+            nr.push(b)
+            live.push(true)
+        }
+        let root = live.len() - 1
+        let stack_n: Vec<u64> = [root]
+        let stack_d: Vec<u64> = [0]
+        let depth: Vec<u64> = [0 for _ in 0..nf.len()]
+        let deepest: u64 = 0
+        let walk: u64 = 0
+        while walk < stack_n.len() {
+            let at = stack_n[walk]
+            let d = stack_d[walk]
+            walk = walk + 1
+            depth[at] = d
+            if nl[at] < 0 { deepest = std.num.max(deepest, d); continue }
+            stack_n.push(nl[at].to_u64())
+            stack_d.push(d + 1)
+            stack_n.push(nr[at].to_u64())
+            stack_d.push(d + 1)
+        }
+        if deepest <= limit {
+            let leaf: u64 = 0
+            for i in 0..freq.len() {
+                if freq[i] == 0 { lens[i] = 0; continue }
+                lens[i] = depth[leaf]
+                if lens[i] == 0 { lens[i] = 1 }
+                leaf = leaf + 1
+            }
+            return move lens
+        }
+        for i in 0..freq.len() { if freq[i] > 0 { freq[i] = (freq[i] + 1) / 2 } }
+        round = round + 1
+        if round > 40 { break }
+    }
+    // A complete flat code is always within the limit once 2^limit covers the alphabet.
+    let bits = alpha_bits(used)
+    if bits == 0 || bits > limit { fail brotli_fail() }
+    let short = (1 << bits) - used
+    let given: u64 = 0
+    for i in 0..freq.len() {
+        if freq_in[i] == 0 { lens[i] = 0; continue }
+        if given < short { lens[i] = bits - 1; given = given + 1 }
+        else { lens[i] = bits }
+    }
+    move lens
+}
+
+priv fn write_cl_len(mut bits: Vec<u64>, v: u64) {
+    if v == 0 { bw_bits(mut bits, 0, 2) }
+    else if v == 3 { bw_bits(mut bits, 2, 2) }
+    else if v == 4 { bw_bits(mut bits, 1, 2) }
+    else if v == 2 { bw_bits(mut bits, 3, 2); bw_bits(mut bits, 0, 1) }
+    else if v == 1 { bw_bits(mut bits, 3, 2); bw_bits(mut bits, 1, 1); bw_bits(mut bits, 0, 1) }
+    else { bw_bits(mut bits, 3, 2); bw_bits(mut bits, 1, 1); bw_bits(mut bits, 1, 1) }
+}
+
+priv fn write_symbol(mut bits: Vec<u64>, h: BrHuff, sym: u64) {
+    if h.single is .Some(_) { return }
+    let len = h.lens[sym]
+    bw_bits(mut bits, rev_bits(h.codes[sym], len), len)
+}
+
+/// Writes one prefix code. `lens` has length `alphabet`.
+priv fn write_huffman(mut bits: Vec<u64>, lens: [u64], alphabet: u64) -> BrHuff fails { Error } {
+    let used: Vec<u64> = [i for i in 0..alphabet if lens[i] > 0]
+    if used.is_empty() {
+        // A lone symbol, length 0, as the simple form.
+        bw_bits(mut bits, 1, 2)
+        bw_bits(mut bits, 0, 2)
+        bw_bits(mut bits, 0, alpha_bits(alphabet))
+        let full: Vec<u64> = [0 for _ in 0..alphabet]
+        return BrHuff { lens: move full, codes: [0 for _ in 0..alphabet], single: .Some(0) }
+    }
+    if used.len() == 1 {
+        bw_bits(mut bits, 1, 2)
+        bw_bits(mut bits, 0, 2)
+        bw_bits(mut bits, used[0], alpha_bits(alphabet))
+        let full: Vec<u64> = [if i == used[0] { 0 } else { 0 } for i in 0..alphabet]
+        return BrHuff { lens: move full, codes: [0 for _ in 0..alphabet], single: .Some(used[0]) }
+    }
+    let simple = used.len() <= 4
+    if simple {
+        let order: Vec<u64> = []
+        if used.len() == 2 {
+            order.push(used[0]); order.push(used[1])
+        } else if used.len() == 3 {
+            let one = used[0]
+            for s in used { if lens[s] == 1 { one = s } }
+            order.push(one)
+            for s in used { if s != one { order.push(s) } }
+            if lens[one] != 1 || lens[order[1]] != 2 || lens[order[2]] != 2 { simple = false }
+        } else {
+            let flat = true
+            for s in used { if lens[s] != 2 { flat = false } }
+            if flat {
+                for s in used { order.push(s) }
+                bw_bits(mut bits, 1, 2)
+                bw_bits(mut bits, 3, 2)
+                for s in order { bw_bits(mut bits, s, alpha_bits(alphabet)) }
+                bw_bits(mut bits, 0, 1)
+                return huff_build(lens)?
+            }
+            let one: Option<u64> = .None
+            let two: Option<u64> = .None
+            for s in used {
+                if lens[s] == 1 { one = .Some(s) }
+                else if lens[s] == 2 { two = .Some(s) }
+            }
+            if one is .Some(a) && two is .Some(b) {
+                order.push(a); order.push(b)
+                for s in used { if s != a && s != b { order.push(s) } }
+                if order.len() == 4 && lens[order[2]] == 3 && lens[order[3]] == 3 {
+                    bw_bits(mut bits, 1, 2)
+                    bw_bits(mut bits, 3, 2)
+                    for s in order { bw_bits(mut bits, s, alpha_bits(alphabet)) }
+                    bw_bits(mut bits, 1, 1)
+                    return huff_build(lens)?
+                }
+            }
+            simple = false
+        }
+        if simple && used.len() <= 3 {
+            bw_bits(mut bits, 1, 2)
+            bw_bits(mut bits, used.len() - 1, 2)
+            for s in order { bw_bits(mut bits, s, alpha_bits(alphabet)) }
+            return huff_build(lens)?
+        }
+    }
+    // Complex code.
+    bw_bits(mut bits, 0, 2)
+    // The reader stops once the code space is full, so trailing zero lengths are omitted.
+    let emit: u64 = 0
+    let filled: u64 = 32768
+    for x in lens {
+        emit = emit + 1
+        if x > 0 {
+            if filled < (32768 >> x) { fail brotli_fail() }
+            filled = filled - (32768 >> x)
+            if filled == 0 { break }
+        }
+    }
+    if filled != 0 { fail brotli_fail() }
+    let code_freq: Vec<u64> = [0 for _ in 0..18]
+    for i in 0..emit { if lens[i] <= 15 { code_freq[lens[i]] = code_freq[lens[i]] + 1 } }
+    // Length 0 is a symbol of the code-length alphabet.
+    let clens = huff_lengths(code_freq, 5)?
+    let order: [u64; 18] = [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let nonzero: u64 = 0
+    let space: u64 = 32
+    for i in 0..18 {
+        let v = clens[order[i]]
+        write_cl_len(mut bits, v)
+        if v > 0 {
+            nonzero = nonzero + 1
+            space = space - (32 >> v)
+            if space == 0 { break }
+        }
+    }
+    if !(nonzero == 1 || space == 0) { fail brotli_fail() }
+    let cl_h = huff_build(clens)?
+    for i in 0..emit { write_symbol(mut bits, cl_h, lens[i]) }
+    huff_build(lens)?
+}
+
+priv fn prefix_code(value: u64, bases: [u64], extras: [u64]) -> (u64, u64) fails { Error } {
+    for i in 0..bases.len() {
+        let span = 1 << extras[i]
+        if value >= bases[i] && value < bases[i] + span { return (i, value - bases[i]) }
+    }
+    fail brotli_fail()
+}
+
+priv fn cmd_symbol(ins: u64, copy: u64) -> u64 fails { Error } {
+    for sym in 0..704 {
+        let (a, b, implicit) = decode_cmd(sym)
+        if !implicit && a == ins && b == copy { return sym }
+    }
+    fail brotli_fail()
+}
+
+/// Distance code and extra bits for a backward distance, with NPOSTFIX = 0 and NDIRECT = 0.
+priv fn dist_code(distance: u64) -> (u64, u64, u64) fails { Error } {
+    if distance == 0 { fail brotli_fail() }
+    let want = distance - 1
+    for dcode in 0..48 {
+        let ndistbits = 1 + (dcode >> 1)
+        let hcode = dcode
+        let offset = ((2 + (hcode & 1)) << ndistbits) - 4
+        let span = 1 << ndistbits
+        if want >= offset && want < offset + span { return (dcode + 16, want - offset, ndistbits) }
+    }
+    fail brotli_fail()
+}
+
+priv struct BrCmd {
+    insert: u64,
+    copy: u64,
+    dist: u64,
+}
+
+priv fn brotli_hash(src: [u8], i: u64) -> u64 {
+    let v = src[i].to_u64() | (src[i + 1].to_u64() << 8) | (src[i + 2].to_u64() << 16) | (src[i + 3].to_u64() << 24)
+    ((v * 2654435761) >> 17) & 32767
+}
+
+priv fn brotli_commands(src: [u8]) -> (Vec<BrCmd>, Vec<u8>) {
+    let cmds: Vec<BrCmd> = []
+    let lits: Vec<u8> = []
+    let table: Vec<u64> = [u64.MAX for _ in 0..32768]
+    let n = src.len()
+    let i: u64 = 0
+    let insert: u64 = 0
+    while i < n {
+        let matched = i + 4 <= n
+        let prev = if matched { let h = brotli_hash(src, i); let p = table[h]; table[h] = i; p } else { u64.MAX }
+        if matched && prev != u64.MAX && i - prev <= 65520 && i - prev > 0 && src[prev] == src[i] && src[prev + 1] == src[i + 1] && src[prev + 2] == src[i + 2] && src[prev + 3] == src[i + 3] {
+            let mlen: u64 = 4
+            while i + mlen < n && src[prev + mlen] == src[i + mlen] && mlen < 100000 { mlen = mlen + 1 }
+            cmds.push(BrCmd { insert, copy: mlen, dist: i - prev })
+            insert = 0
+            let end = i + mlen
+            i = i + 1
+            while i < end {
+                if i + 4 <= n { table[brotli_hash(src, i)] = i }
+                i = i + 1
+            }
+        } else {
+            lits.push(src[i])
+            insert = insert + 1
+            i = i + 1
+        }
+    }
+    if insert > 0 || cmds.is_empty() { cmds.push(BrCmd { insert, copy: 0, dist: 0 }) }
+    (move cmds, move lits)
+}
+
+priv fn mnibbles_for(mlen: u64) -> (u64, u64) fails { Error } {
+    let need = if mlen == 0 { 1 } else { mlen - 1 }
+    if need < (1 << 16) { (0, 4) }
+    else if need < (1 << 20) { (1, 5) }
+    else if need < (1 << 24) { (2, 6) }
+    else { fail brotli_fail() }
+}
+
+priv fn write_block(mut bits: Vec<u64>, src: [u8], last: bool) -> () fails { Error } {
+    let mlen = src.len()
+    let (code, nibbles) = mnibbles_for(mlen)?
+    bw_bits(mut bits, if last { 1 } else { 0 }, 1)
+    if last { bw_bits(mut bits, 0, 1) }
+    bw_bits(mut bits, code, 2)
+    bw_bits(mut bits, mlen - 1, nibbles * 4)
+    if !last { bw_bits(mut bits, 0, 1) }
+    // One block type for literals, commands, and distances.
+    bw_bits(mut bits, 0, 1)
+    bw_bits(mut bits, 0, 1)
+    bw_bits(mut bits, 0, 1)
+    bw_bits(mut bits, 0, 2)
+    bw_bits(mut bits, 0, 4)
+    bw_bits(mut bits, 0, 2)
+    bw_bits(mut bits, 0, 1)
+    bw_bits(mut bits, 0, 1)
+    let (cmds, lits) = brotli_commands(src)
+    let lit_freq: Vec<u64> = [0 for _ in 0..256]
+    for b in lits { lit_freq[b.to_u64()] = lit_freq[b.to_u64()] + 1 }
+    if used_count(lit_freq) == 0 { lit_freq[0] = 1 }
+    let cmd_freq: Vec<u64> = [0 for _ in 0..704]
+    let dist_freq: Vec<u64> = [0 for _ in 0..64]
+    let prepared: Vec<(u64, u64, u64, u64, u64, u64, u64)> = []
+    // (cmd sym, ins extra bits, ins extra, copy extra bits, copy extra, dist sym, dist extra)
+    let dist_extra_n: Vec<u64> = []
+    for c in cmds {
+        let (ins, ins_extra) = prefix_code(c.insert, INS_BASE, INS_EXTRA)?
+        let copy_len = if c.copy < 2 { 2 } else { c.copy }
+        let (copy, copy_extra) = prefix_code(copy_len, COPY_BASE, COPY_EXTRA)?
+        let sym = cmd_symbol(ins, copy)?
+        cmd_freq[sym] = cmd_freq[sym] + 1
+        let (dsym, dextra, dn) = if c.copy >= 2 { dist_code(c.dist)? } else { let z: (u64, u64, u64) = (16, 0, 0); z }
+        if c.copy >= 2 { dist_freq[dsym] = dist_freq[dsym] + 1 }
+        prepared.push((sym, INS_EXTRA[ins], ins_extra, COPY_EXTRA[copy], copy_extra, dsym, dextra))
+        dist_extra_n.push(if c.copy >= 2 { dn } else { 0 })
+    }
+    if used_count(dist_freq) == 0 { dist_freq[16] = 1 }
+    let lit_lens = huff_lengths(lit_freq, 15)?
+    let cmd_lens = huff_lengths(cmd_freq, 15)?
+    let dist_lens = huff_lengths(dist_freq, 15)?
+    let lit_h = write_huffman(mut bits, lit_lens, 256)?
+    let cmd_h = write_huffman(mut bits, cmd_lens, 704)?
+    let dist_h = write_huffman(mut bits, dist_lens, 64)?
+    let lit_at: u64 = 0
+    for k in 0..prepared.len() {
+        let (sym, ins_n, ins_extra, copy_n, copy_extra, dsym, dextra) = prepared[k]
+        write_symbol(mut bits, cmd_h, sym)
+        if ins_n > 0 { bw_bits(mut bits, ins_extra, ins_n) }
+        if copy_n > 0 { bw_bits(mut bits, copy_extra, copy_n) }
+        let insert = cmds[k].insert
+        for _ in 0..insert {
+            write_symbol(mut bits, lit_h, lits[lit_at].to_u64())
+            lit_at = lit_at + 1
+        }
+        if cmds[k].copy >= 2 {
+            write_symbol(mut bits, dist_h, dsym)
+            if dist_extra_n[k] > 0 { bw_bits(mut bits, dextra, dist_extra_n[k]) }
+        }
+    }
+}
+
+priv fn brotli_pack(src: [u8]) -> Vec<u8> fails { Error } {
+    let bits: Vec<u64> = []
+    bw_bits(mut bits, 0, 1)
+    if src.is_empty() {
+        bw_bits(mut bits, 1, 1)
+        bw_bits(mut bits, 1, 1)
+        return bw_bytes(bits)
+    }
+    let at: u64 = 0
+    while at < src.len() {
+        let n = std.num.min(src.len() - at, 1 << 20)
+        let last = at + n == src.len()
+        let chunk: [u8] = src[at..at + n]
+        write_block(mut bits, chunk, last)?
+        at = at + n
+    }
+    bw_bytes(bits)
+}
+
+/// Compressed Brotli when that is smaller, otherwise uncompressed meta-blocks.
+priv fn brotli_compress(src: [u8]) -> Vec<u8> {
+    let stored = brotli_store(src)
+    let packed = try { brotli_pack(src)? } catch { _ => [] }
+    if packed.is_empty() || packed.len() >= stored.len() { stored } else { packed }
+}

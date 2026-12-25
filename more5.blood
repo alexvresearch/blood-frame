@@ -1,0 +1,208 @@
+/// Frame arithmetic, comparisons, `mode`, membership, and `where` with a replacement value.
+namespace df
+
+priv fn whole_num(value: f64) -> bool {
+    value == value && value.abs() < 9.3e18 && value == value.to_i64().to_f64()
+}
+
+priv fn repeat_num(c: Column, value: f64) -> Column fails { Error } {
+    let n = c.len()
+    if c is .I64(_) && whole_num(value) { return Column.I64([value.to_i64() for _ in 0..n]) }
+    let _ = numbers_of(c)?
+    Column.F64([value for _ in 0..n])
+}
+
+priv fn math_cols(a: Column, b: Column, op: str) -> Column fails { Error } {
+    if op == "add" { a.add(b)? }
+    else if op == "sub" { a.sub(b)? }
+    else if op == "mul" { a.mul(b)? }
+    else if op == "div" { a.div(b)? }
+    else if op == "floordiv" { a.floordiv(b)? }
+    else if op == "mod" { a.mod(b)? }
+    else if op == "pow" { a.pow(b)? }
+    else { fail Error.BadArgument { name: "op" } }
+}
+
+priv fn frame_math(f: Frame, other: Frame, op: str) -> Frame fails { Error } {
+    if f.rows != other.rows { fail Error.BadLength { expected: f.rows, actual: other.rows } }
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        let name = f.names[i].clone()
+        if f.cols[i].numbers().is_none() { fail Error.BadType { name: f.cols[i].dtype() } }
+        if position_of(other, name) is .Some(j) {
+            append(mut out, name, math_cols(f.cols[i], other.cols[j], op)?)?
+        } else {
+            append(mut out, name, Column.F64([std.f64.NAN for _ in 0..f.rows]))?
+        }
+    }
+    for j in 0..other.names.len() {
+        let name = other.names[j].clone()
+        if position_of(f, name).is_none() {
+            if other.cols[j].numbers().is_none() { fail Error.BadType { name: other.cols[j].dtype() } }
+            append(mut out, name, Column.F64([std.f64.NAN for _ in 0..f.rows]))?
+        }
+    }
+    out.index = f.index.clone()
+    move out
+}
+
+priv fn frame_math_num(f: Frame, value: f64, op: str) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        let name = f.names[i].clone()
+        if f.cols[i].numbers().is_none() {
+            append(mut out, name, f.cols[i].clone())?
+        } else {
+            append(mut out, name, math_cols(f.cols[i], repeat_num(f.cols[i], value)?, op)?)?
+        }
+    }
+    out.index = f.index.clone()
+    move out
+}
+
+/// Adds matching columns. A column missing from one side becomes missing (`DataFrame.add`).
+pub fn Frame.add(f: Frame, other: Frame) -> Frame fails { Error } { frame_math(f, other, "add")? }
+pub fn Frame.sub(f: Frame, other: Frame) -> Frame fails { Error } { frame_math(f, other, "sub")? }
+pub fn Frame.mul(f: Frame, other: Frame) -> Frame fails { Error } { frame_math(f, other, "mul")? }
+pub fn Frame.div(f: Frame, other: Frame) -> Frame fails { Error } { frame_math(f, other, "div")? }
+pub fn Frame.floordiv(f: Frame, other: Frame) -> Frame fails { Error } { frame_math(f, other, "floordiv")? }
+pub fn Frame.mod(f: Frame, other: Frame) -> Frame fails { Error } { frame_math(f, other, "mod")? }
+pub fn Frame.pow(f: Frame, other: Frame) -> Frame fails { Error } { frame_math(f, other, "pow")? }
+
+/// Adds one number to every numeric column. Text columns are left alone.
+pub fn Frame.add_num(f: Frame, value: f64) -> Frame fails { Error } { frame_math_num(f, value, "add")? }
+pub fn Frame.sub_num(f: Frame, value: f64) -> Frame fails { Error } { frame_math_num(f, value, "sub")? }
+pub fn Frame.mul_num(f: Frame, value: f64) -> Frame fails { Error } { frame_math_num(f, value, "mul")? }
+pub fn Frame.div_num(f: Frame, value: f64) -> Frame fails { Error } { frame_math_num(f, value, "div")? }
+pub fn Frame.floordiv_num(f: Frame, value: f64) -> Frame fails { Error } { frame_math_num(f, value, "floordiv")? }
+pub fn Frame.mod_num(f: Frame, value: f64) -> Frame fails { Error } { frame_math_num(f, value, "mod")? }
+pub fn Frame.pow_num(f: Frame, value: f64) -> Frame fails { Error } { frame_math_num(f, value, "pow")? }
+
+priv fn cmp_cols(a: Column, b: Column, op: str) -> Column fails { Error } {
+    let flags = if op == "eq" { a.eq(b)? }
+        else if op == "ne" { a.ne(b)? }
+        else if op == "lt" { a.lt(b)? }
+        else if op == "le" { a.le(b)? }
+        else if op == "gt" { a.gt(b)? }
+        else if op == "ge" { a.ge(b)? }
+        else { fail Error.BadArgument { name: "op" } }
+    Column.Bool(flags)
+}
+
+priv fn frame_cmp(f: Frame, other: Frame, op: str) -> Frame fails { Error } {
+    if f.rows != other.rows { fail Error.BadLength { expected: f.rows, actual: other.rows } }
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        let name = f.names[i].clone()
+        let flags = if position_of(other, name) is .Some(j) {
+            cmp_cols(f.cols[i], other.cols[j], op)?
+        } else {
+            Column.Bool([op == "ne" for _ in 0..f.rows])
+        }
+        append(mut out, name, flags)?
+    }
+    out.index = f.index.clone()
+    move out
+}
+
+priv fn frame_cmp_num(f: Frame, value: f64, op: str) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        let name = f.names[i].clone()
+        let flags = if f.cols[i].numbers().is_some() {
+            cmp_cols(f.cols[i], repeat_num(f.cols[i], value)?, op)?
+        } else {
+            Column.Bool([op == "ne" for _ in 0..f.rows])
+        }
+        append(mut out, name, flags)?
+    }
+    out.index = f.index.clone()
+    move out
+}
+
+pub fn Frame.eq(f: Frame, other: Frame) -> Frame fails { Error } { frame_cmp(f, other, "eq")? }
+pub fn Frame.ne(f: Frame, other: Frame) -> Frame fails { Error } { frame_cmp(f, other, "ne")? }
+pub fn Frame.lt(f: Frame, other: Frame) -> Frame fails { Error } { frame_cmp(f, other, "lt")? }
+pub fn Frame.le(f: Frame, other: Frame) -> Frame fails { Error } { frame_cmp(f, other, "le")? }
+pub fn Frame.gt(f: Frame, other: Frame) -> Frame fails { Error } { frame_cmp(f, other, "gt")? }
+pub fn Frame.ge(f: Frame, other: Frame) -> Frame fails { Error } { frame_cmp(f, other, "ge")? }
+
+pub fn Frame.eq_num(f: Frame, value: f64) -> Frame fails { Error } { frame_cmp_num(f, value, "eq")? }
+pub fn Frame.ne_num(f: Frame, value: f64) -> Frame fails { Error } { frame_cmp_num(f, value, "ne")? }
+pub fn Frame.lt_num(f: Frame, value: f64) -> Frame fails { Error } { frame_cmp_num(f, value, "lt")? }
+pub fn Frame.le_num(f: Frame, value: f64) -> Frame fails { Error } { frame_cmp_num(f, value, "le")? }
+pub fn Frame.gt_num(f: Frame, value: f64) -> Frame fails { Error } { frame_cmp_num(f, value, "gt")? }
+pub fn Frame.ge_num(f: Frame, value: f64) -> Frame fails { Error } { frame_cmp_num(f, value, "ge")? }
+
+/// The modes of each column, one row per rank (`DataFrame.mode`).
+pub fn Frame.mode(f: Frame) -> Frame fails { Error } {
+    let modes: Vec<Column> = [f.cols[i].mode() for i in 0..f.cols.len()]
+    let rows: u64 = 0
+    for m in modes { rows = std.num.max(rows, m.len()) }
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        let picked = [if r < modes[i].len() { r } else { NONE } for r in 0..rows]
+        append(mut out, f.names[i].clone(), take_or_missing(modes[i], picked))?
+    }
+    move out
+}
+
+/// True where a cell of `name` is one of `values`.
+pub fn Frame.isin_col(f: Frame, name: str, values: Column) -> Vec<bool> fails { Error } {
+    f.column(name)?.clone().isin(values)?
+}
+
+/// Rows whose `name` lies between `left` and `right`.
+pub fn Frame.between_col(f: Frame, name: str, left: f64, right: f64, inclusive: Inclusive = .Both) -> Vec<bool> fails { Error } {
+    f.column(name)?.clone().between(left, right, inclusive)?
+}
+
+/// Keeps a numeric value where `mask` is true and writes `other` elsewhere (`DataFrame.where`).
+pub fn Frame.where_other(f: Frame, mask: [bool], other: f64) -> Frame fails { Error } {
+    if mask.len() != f.rows { fail Error.BadLength { expected: f.rows, actual: mask.len() } }
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        let name = f.names[i].clone()
+        if f.cols[i].numbers().is_none() {
+            append(mut out, name, f.cols[i].where_(mask)?)?
+        } else {
+            let kept = f.cols[i].where_(mask)?
+            let v = numbers_of(kept)?
+            for r in 0..v.len() { if !mask[r] { v[r] = other } }
+            append(mut out, name, Column.F64(move v))?
+        }
+    }
+    out.index = f.index.clone()
+    move out
+}
+
+/// Writes `other` where `mask` is true and keeps the rest (`DataFrame.mask` with a value).
+pub fn Frame.mask_other(f: Frame, mask: [bool], other: f64) -> Frame fails { Error } {
+    let keep = [!m for m in mask]
+    f.where_other(keep, other)?
+}
+
+/// Last present value of each column, as text.
+pub fn Frame.last_valid(f: Frame) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        let at: Option<u64> = .None
+        for r in 0..f.rows {
+            let k = f.rows - 1 - r
+            if !missing_at(f.cols[i], k) { at = .Some(k); break }
+        }
+        let word = if at is .Some(r) { text_at(f.cols[i], r) } else { "" }
+        append(mut out, f.names[i].clone(), Column.Str([if at.is_some() { Option.Some(word) } else { Option.None }]))?
+    }
+    move out
+}
+
+/// How often each value of a column occurs (`Series.value_counts`).
+pub fn Column.value_counts(c: Column, normalize: bool = false, ascending: bool = false, dropna: bool = true) -> Frame fails { Error } {
+    Frame.new().with("value", c.clone())?.value_counts("value", normalize, ascending, dropna)?
+}
+
+/// True when every numeric column is sorted the same way.
+pub fn Frame.is_monotonic_increasing(f: Frame, name: str) -> bool fails { Error } {
+    f.column(name)?.clone().is_monotonic_increasing()
+}
