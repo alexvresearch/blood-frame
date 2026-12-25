@@ -135,7 +135,7 @@ test "parquet codecs and nested lists round trip" {
         .with("i", .I64([1, 2, 3]))?
         .with("s", .Str([.Some("a"), .None, .Some("c")]))?
         .with("tags", list_column([.Some(["x", "y"]), .None, .Some([])]))?
-    for codec in ["uncompressed", "snappy", "gzip", "lzo", "lz4", "zstd", "lz4_raw"] {
+    for codec in ["uncompressed", "snappy", "gzip", "lzo", "brotli", "lz4", "zstd", "lz4_raw"] {
         let pq = read_parquet(f.to_parquet_codec(codec)?)?
         assert pq.column("i")? == Column.I64([1, 2, 3])
         assert pq.column("s")? == Column.Str([.Some("a"), .None, .Some("c")])
@@ -183,6 +183,11 @@ test "excel dates sheets and nested json" {
     assert kept.column("s")? == text(["a", "NA", "c", "d"])
     let marked = read_excel_opts(book, "", 0, true, NO_NAMES, .None, ["c"], true)?
     assert marked.column("s")? == Column.Str([.Some("a"), .None, .None, .Some("d")])
+    let foot = read_excel_opts(book, "", 0, true, NO_NAMES, .None, NO_NAMES, true, 1)?
+    assert foot.rows() == 3 && foot.column("n")? == Column.I64([1, 2, 3])
+    let cities = Frame.new().with("city", text(["Oslo", "Rome"]))?.with("n", .I64([1, 2]))?
+    let indexed = read_excel_opts(cities.to_excel(), "", 0, true, NO_NAMES, .None, NO_NAMES, true, 0, .Some("city"))?
+    assert indexed.names() == ["n"] && indexed.index_at(1)? == "Rome"
     let nested = read_json_nested("[{\"a\":1,\"tags\":[\"x\",{\"k\":2}]},{\"a\":2,\"tags\":null}]")?
     assert nested.column("tags")?.dtype() == "object"
     let js = nested.to_json()
@@ -260,4 +265,46 @@ test "lzo write uses matches and still round trips" {
     assert packed.len() < raw.len()
     let pq = read_parquet(packed)?
     assert pq.column("s")? == f.column("s")?
+}
+
+test "brotli writer output decompresses and parquet brotli round trips" {
+    let text = "hello hello hello hello hello"
+    let raw: [u8] = text
+    let packed = brotli_compress(raw)
+    assert brotli_decompress(packed, raw.len())? == [b for b in raw]
+    let py5: [u8] = [0x1b, 0x1c, 0x00, 0x00, 0x24, 0x40, 0x6a, 0x10, 0x66, 0xea, 0xf0, 0x9c, 0x1e]
+    assert brotli_decompress(py5, raw.len())? == [b for b in raw]
+    let py9: [u8] = [0x1b, 0xef, 0x05, 0x00, 0x04, 0x36, 0xc6, 0xd6, 0x75, 0xdf, 0x20, 0x82, 0x4e, 0xc1, 0x06, 0x9c, 0x00, 0x24, 0x18, 0xc8, 0x80, 0x89, 0xd3, 0xb0, 0x31, 0x86, 0xe7, 0xd8, 0x08, 0x1a, 0xa7, 0x34, 0x82, 0x68, 0x5f, 0x2f, 0x8e, 0x66, 0x1e, 0x3c, 0xdd, 0x18, 0x4f, 0x98, 0x09]
+    let want9: [u8] = "dictionary words the and of to in for "
+    let expect9: Vec<u8> = []
+    for _ in 0..40 { for b in want9 { expect9.push(b) } }
+    assert brotli_decompress(py9, expect9.len())? == expect9
+    let words: Vec<Option<str>> = [Option.Some("brotli-page-text-brotli-page-text") for _ in 0..30]
+    let f = Frame.new().with("s", Column.Str(move words))?
+    let pq = read_parquet(f.to_parquet_codec("brotli")?)?
+    assert pq.column("s")? == f.column("s")?
+}
+
+test "frame cumprod interpolate where rolling and reductions" {
+    let f = Frame.new()
+        .with("x", .F64([1.0, std.f64.NAN, 3.0, 4.0]))?
+        .with("y", .F64([2.0, 2.0, std.f64.NAN, 8.0]))?
+        .with("s", text(["a", "b", "c", "d"]))?
+    let prod = f.cumprod()?.numbers("x")?
+    assert prod[0] == 1.0 && prod[2] == 3.0 && prod[3] == 12.0
+    let filled = f.interpolate()?.numbers("x")?
+    assert filled[1] == 2.0
+    let other = Frame.new().with("x", .F64([9.0, 9.0, 9.0, 9.0]))?.with("z", .I64([1, 1, 1, 1]))?
+    let joined = f.combine_first(other)?
+    assert joined.numbers("x")?[1] == 9.0 && joined.column("z")? == Column.I64([1, 1, 1, 1])
+    let kept = f.dropna_cols()?
+    assert kept.names() == ["s"]
+    let masked = f.where_mask([true, false, true, true])?
+    let mx = masked.numbers("x")?
+    assert mx[0] == 1.0 && mx[1] != mx[1]
+    let rolled = f.rolling(2, .Sum, .Some(1))?.numbers("y")?
+    assert rolled[0] == 2.0 && rolled[1] == 4.0
+    assert f.isnull()?.column("x")? == Column.Bool([false, true, false, false])
+    let skews = f.skew()?
+    assert skews.rows() == 1
 }

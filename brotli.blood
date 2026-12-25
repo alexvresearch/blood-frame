@@ -1,0 +1,594 @@
+/// Brotli streams used by Parquet `brotli`. The writer emits uncompressed
+/// meta-blocks. The reader accepts the full RFC 7932 format.
+namespace df
+
+priv struct Br {
+    data: Vec<u8>,
+    bit: u64,
+}
+
+priv struct BrHuff {
+    lens: Vec<u64>,
+    codes: Vec<u64>,
+    single: Option<u64>,
+}
+
+priv struct Blk {
+    ntypes: u64,
+    btype: u64,
+    prev: u64,
+    prev2: u64,
+    left: u64,
+    type_h: BrHuff,
+    len_h: BrHuff,
+}
+
+priv const BROTLI_LUT0: [u64; 256] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 12, 16, 12, 12, 20, 12, 16, 24, 28, 12, 12, 32, 12, 36, 12, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 32, 32, 24, 40, 28, 12, 12, 48, 52, 52, 52, 48, 52, 52, 52, 48, 52, 52, 52, 52, 52, 48, 52, 52, 52, 52, 52, 48, 52, 52, 52, 52, 52, 24, 12, 28, 12, 12, 12, 56, 60, 60, 60, 56, 60, 60, 60, 56, 60, 60, 60, 60, 60, 56, 60, 60, 60, 60, 60, 56, 60, 60, 60, 60, 60, 24, 12, 28, 12, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3]
+priv const BROTLI_LUT1: [u64; 256] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+priv const BROTLI_LUT2: [u64; 256] = [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 7]
+
+priv fn brotli_fail() -> Error { Error.BadArgument { name: "brotli" } }
+
+priv fn br_new(src: [u8]) -> Br {
+    Br { data: [b for b in src], bit: 0 }
+}
+
+priv fn br_left(br: Br) -> u64 {
+    let bits = br.data.len() * 8
+    if br.bit >= bits { 0 } else { bits - br.bit }
+}
+
+priv fn br_bits(mut br: Br, n: u64) -> u64 fails { Error } {
+    if n == 0 { return 0 }
+    if br_left(br) < n { fail brotli_fail() }
+    let v: u64 = 0
+    for i in 0..n {
+        let at = br.bit + i
+        let byte = br.data[at / 8].to_u64()
+        v = v | (((byte >> (at % 8)) & 1) << i)
+    }
+    br.bit = br.bit + n
+    v
+}
+
+priv fn br_align(mut br: Br) {
+    let rem = br.bit % 8
+    if rem != 0 { br.bit = br.bit + (8 - rem) }
+}
+
+priv fn br_bytes(mut br: Br, n: u64) -> Vec<u8> fails { Error } {
+    if br.bit % 8 != 0 { fail brotli_fail() }
+    let at = br.bit / 8
+    if at + n > br.data.len() { fail brotli_fail() }
+    let out: Vec<u8> = []
+    for i in 0..n { out.push(br.data[at + i]) }
+    br.bit = br.bit + n * 8
+    move out
+}
+
+priv fn huff_empty() -> BrHuff { BrHuff { lens: [], codes: [], single: .None } }
+
+priv fn huff_build(lens: [u64]) -> BrHuff fails { Error } {
+    let n = lens.len()
+    let counts: Vec<u64> = [0 for _ in 0..16]
+    let used: u64 = 0
+    let only: u64 = 0
+    for i in 0..n {
+        if lens[i] > 15 { fail brotli_fail() }
+        if lens[i] > 0 { counts[lens[i]] = counts[lens[i]] + 1; used = used + 1; only = i }
+    }
+    if used == 0 { fail brotli_fail() }
+    if used == 1 { return BrHuff { lens: [x for x in lens], codes: [0 for _ in 0..n], single: .Some(only) } }
+    let next: Vec<u64> = [0 for _ in 0..16]
+    let code: u64 = 0
+    for bits in 1..16 {
+        code = (code + counts[bits - 1]) << 1
+        next[bits] = code
+    }
+    let codes: Vec<u64> = [0 for _ in 0..n]
+    for i in 0..n {
+        let len = lens[i]
+        if len > 0 { codes[i] = next[len]; next[len] = next[len] + 1 }
+    }
+    BrHuff { lens: [x for x in lens], codes: move codes, single: .None }
+}
+
+priv fn rev_bits(code: u64, len: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..len {
+        if ((code >> i) & 1) == 1 { v = v | (1 << (len - 1 - i)) }
+    }
+    v
+}
+
+priv fn huff_read(h: BrHuff, mut br: Br) -> u64 fails { Error } {
+    if h.single is .Some(s) { return s }
+    let code: u64 = 0
+    for len in 1..16 {
+        code = code | (br_bits(mut br, 1)? << (len - 1))
+        for i in 0..h.lens.len() {
+            if h.lens[i] == len && rev_bits(h.codes[i], len) == code { return i }
+        }
+    }
+    fail brotli_fail()
+}
+
+priv fn alpha_bits(n: u64) -> u64 {
+    let bits: u64 = 0
+    let cap: u64 = 1
+    while cap < n { cap = cap << 1; bits = bits + 1 }
+    bits
+}
+
+priv fn read_nbltypes(mut br: Br) -> u64 fails { Error } {
+    if br_bits(mut br, 1)? == 0 { return 1 }
+    let n = br_bits(mut br, 3)?
+    if n == 0 { return 2 }
+    let extra = br_bits(mut br, n)?
+    (1 << n) + 1 + extra
+}
+
+priv fn read_wbits(mut br: Br) -> u64 fails { Error } {
+    if br_bits(mut br, 1)? == 0 { return 16 }
+    let a = br_bits(mut br, 3)?
+    if a != 0 { return 17 + a }
+    let b = br_bits(mut br, 3)?
+    if b == 0 { return 17 }
+    if b == 1 { fail brotli_fail() }
+    8 + b
+}
+
+priv fn read_simple(mut br: Br, alphabet: u64) -> BrHuff fails { Error } {
+    let nsym = br_bits(mut br, 2)? + 1
+    let bits = alpha_bits(alphabet)
+    let syms: Vec<u64> = []
+    for _ in 0..nsym {
+        let s = br_bits(mut br, bits)?
+        if s >= alphabet { fail brotli_fail() }
+        for p in syms { if p == s { fail brotli_fail() } }
+        syms.push(s)
+    }
+    let lens: Vec<u64> = [0 for _ in 0..alphabet]
+    if nsym == 1 { lens[syms[0]] = 0; return BrHuff { lens: move lens, codes: [0 for _ in 0..alphabet], single: .Some(syms[0]) } }
+    if nsym == 2 { lens[syms[0]] = 1; lens[syms[1]] = 1 }
+    else if nsym == 3 { lens[syms[0]] = 1; lens[syms[1]] = 2; lens[syms[2]] = 2 }
+    else {
+        let sel = br_bits(mut br, 1)?
+        if sel == 0 { for s in syms { lens[s] = 2 } }
+        else { lens[syms[0]] = 1; lens[syms[1]] = 2; lens[syms[2]] = 3; lens[syms[3]] = 3 }
+    }
+    huff_build(lens)?
+}
+
+priv fn cl_len_code(mut br: Br) -> u64 fails { Error } {
+    let a = br_bits(mut br, 2)?
+    if a == 0 { return 0 }
+    if a == 2 { return 3 }
+    if a == 1 { return 4 }
+    let b = br_bits(mut br, 1)?
+    if b == 0 { return 2 }
+    let c = br_bits(mut br, 1)?
+    if c == 0 { return 1 }
+    5
+}
+
+@overflow(wrap)
+priv fn read_complex(mut br: Br, alphabet: u64, hskip: u64) -> BrHuff fails { Error } {
+    let order: [u64; 18] = [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let clen: Vec<u64> = [0 for _ in 0..18]
+    let start = if hskip == 2 { 2 } else if hskip == 3 { 3 } else { 0 }
+    let nonzero: u64 = 0
+    let space: u64 = 32
+    let i: u64 = start
+    while i < 18 {
+        let v = cl_len_code(mut br)?
+        clen[order[i]] = v
+        if v > 0 {
+            nonzero = nonzero + 1
+            space = space - (32 >> v)
+            if space == 0 || space > 32 { break }
+        }
+        i = i + 1
+    }
+    if !(nonzero == 1 || space == 0) { fail brotli_fail() }
+    let cl_h = huff_build(clen)?
+    let lens: Vec<u64> = []
+    let prev: u64 = 8
+    let prev_code: u64 = 0
+    let repeat: u64 = 0
+    let left: u64 = 32768
+    while lens.len() < alphabet && left > 0 {
+        let sym = huff_read(cl_h, mut br)?
+        if sym < 16 {
+            lens.push(sym)
+            if sym != 0 {
+                prev = sym
+                let cost = 32768 >> sym
+                if left < cost { fail brotli_fail() }
+                left = left - cost
+            }
+            prev_code = sym
+            repeat = 0
+        } else {
+            let extra_bits = if sym == 16 { 2 } else { 3 }
+            let extra = br_bits(mut br, extra_bits)?
+            let new_len = if sym == 16 { prev } else { 0 }
+            if prev_code != sym { repeat = 0 }
+            let old = repeat
+            if repeat > 0 {
+                repeat = repeat - 2
+                repeat = repeat << extra_bits
+            }
+            repeat = repeat + extra + 3
+            let delta = repeat - old
+            if lens.len() + delta > alphabet { fail brotli_fail() }
+            for _ in 0..delta { lens.push(new_len) }
+            if new_len != 0 {
+                let cost = delta << (15 - new_len)
+                if left < cost { fail brotli_fail() }
+                left = left - cost
+            }
+            prev_code = sym
+        }
+    }
+    if left != 0 { fail brotli_fail() }
+    while lens.len() < alphabet { lens.push(0) }
+    huff_build(lens)?
+}
+
+priv fn read_huffman(mut br: Br, alphabet: u64) -> BrHuff fails { Error } {
+    let kind = br_bits(mut br, 2)?
+    if kind == 1 { return read_simple(mut br, alphabet)? }
+    read_complex(mut br, alphabet, kind)?
+}
+
+priv fn read_rlemax(mut br: Br) -> u64 fails { Error } {
+    if br_bits(mut br, 1)? == 0 { return 0 }
+    br_bits(mut br, 4)? + 1
+}
+
+priv fn read_context_map(mut br: Br, size: u64, ntrees: u64) -> Vec<u64> fails { Error } {
+    let rle = read_rlemax(mut br)?
+    let h = read_huffman(mut br, ntrees + rle)?
+    let out: Vec<u64> = []
+    while out.len() < size {
+        let sym = huff_read(h, mut br)?
+        if sym == 0 { out.push(0) }
+        else if sym <= rle {
+            let extra = br_bits(mut br, sym)?
+            let run = (1 << sym) + extra
+            if out.len() + run > size { fail brotli_fail() }
+            for _ in 0..run { out.push(0) }
+        } else {
+            out.push(sym - rle)
+        }
+    }
+    if br_bits(mut br, 1)? == 1 { brotli_imtf(mut out) }
+    move out
+}
+
+priv fn brotli_imtf(mut v: Vec<u64>) {
+    let mtf: Vec<u64> = [i for i in 0..256]
+    for i in 0..v.len() {
+        let index = v[i]
+        let value = mtf[index]
+        v[i] = value
+        let k = index
+        while k > 0 { mtf[k] = mtf[k - 1]; k = k - 1 }
+        mtf[0] = value
+    }
+}
+
+priv fn read_block_count(h: BrHuff, mut br: Br) -> u64 fails { Error } {
+    let code = huff_read(h, mut br)?
+    let extra_bits: [u64; 26] = [2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 24]
+    let bases: [u64; 26] = [1, 5, 9, 13, 17, 25, 33, 41, 49, 65, 81, 97, 113, 145, 177, 209, 241, 305, 369, 497, 753, 1265, 2289, 4337, 8433, 16625]
+    if code >= 26 { fail brotli_fail() }
+    bases[code] + br_bits(mut br, extra_bits[code])?
+}
+
+priv fn read_block_type(move b: Blk, mut br: Br) -> Blk fails { Error } {
+    let lens: Vec<u64> = []
+    for x in b.type_h.lens { lens.push(x) }
+    let codes: Vec<u64> = []
+    for x in b.type_h.codes { codes.push(x) }
+    let h = BrHuff { lens: move lens, codes: move codes, single: b.type_h.single }
+    let sym = huff_read(h, mut br)?
+    let next = if sym == 0 { b.prev2 } else if sym == 1 { b.btype + 1 } else { sym - 2 }
+    let wrapped = if next >= b.ntypes { next - b.ntypes } else { next }
+    b.prev2 = b.prev
+    b.prev = b.btype
+    b.btype = wrapped
+    move b
+}
+
+priv fn blank_blk() -> Blk {
+    Blk { ntypes: 1, btype: 0, prev: 0, prev2: 1, left: 16777216, type_h: huff_empty(), len_h: huff_empty() }
+}
+
+priv fn read_blk(mut br: Br) -> Blk fails { Error } {
+    let n = read_nbltypes(mut br)?
+    let b = blank_blk()
+    b.ntypes = n
+    if n >= 2 {
+        b.type_h = read_huffman(mut br, n + 2)?
+        b.len_h = read_huffman(mut br, 26)?
+        b.left = read_block_count(b.len_h, mut br)?
+        b.btype = 0
+        b.prev = 0
+        b.prev2 = 1
+    }
+    b
+}
+
+priv const INS_EXTRA: [u64; 24] = [0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24]
+priv const INS_BASE: [u64; 24] = [0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594]
+priv const COPY_EXTRA: [u64; 24] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24]
+priv const COPY_BASE: [u64; 24] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118]
+
+priv fn decode_cmd(sym: u64) -> (u64, u64, bool) {
+    let cell = sym >> 6
+    let insert_hi = (sym >> 3) & 7
+    let copy_lo = sym & 7
+    let implicit = cell <= 1
+    let (ins, copy) = if cell == 0 { (insert_hi, copy_lo) }
+        else if cell == 1 { (insert_hi, copy_lo + 8) }
+        else if cell == 2 { (insert_hi, copy_lo) }
+        else if cell == 3 { (insert_hi, copy_lo + 8) }
+        else if cell == 4 { (insert_hi + 8, copy_lo) }
+        else if cell == 5 { (insert_hi + 8, copy_lo + 8) }
+        else if cell == 6 { (insert_hi, copy_lo + 16) }
+        else if cell == 7 { (insert_hi + 16, copy_lo) }
+        else if cell == 8 { (insert_hi + 8, copy_lo + 16) }
+        else if cell == 9 { (insert_hi + 16, copy_lo + 8) }
+        else { (insert_hi + 16, copy_lo + 16) }
+    (ins, copy, implicit)
+}
+
+priv fn lit_context(mode: u64, p1: u8, p2: u8) -> u64 {
+    if mode == 0 { return p1.to_u64() & 63 }
+    if mode == 1 { return p1.to_u64() >> 2 }
+    if mode == 2 { return BROTLI_LUT0[p1.to_u64()] | BROTLI_LUT1[p2.to_u64()] }
+    (BROTLI_LUT2[p1.to_u64()] << 3) | BROTLI_LUT2[p2.to_u64()]
+}
+
+priv fn dist_context(clen: u64) -> u64 {
+    if clen == 2 { 0 } else if clen == 3 { 1 } else if clen == 4 { 2 } else { 3 }
+}
+
+priv fn resolve_distance(code: u64, extra: u64, npostfix: u64, ndirect: u64, ring: [u64]) -> (u64, bool) fails { Error } {
+    if code < 16 {
+        let last = ring[0]
+        let second = ring[1]
+        let third = ring[2]
+        let fourth = ring[3]
+        let d = if code == 0 { last }
+            else if code == 1 { second }
+            else if code == 2 { third }
+            else if code == 3 { fourth }
+            else if code == 4 { if last < 1 { fail brotli_fail() } else { last - 1 } }
+            else if code == 5 { last + 1 }
+            else if code == 6 { if last < 2 { fail brotli_fail() } else { last - 2 } }
+            else if code == 7 { last + 2 }
+            else if code == 8 { if last < 3 { fail brotli_fail() } else { last - 3 } }
+            else if code == 9 { last + 3 }
+            else if code == 10 { if second < 1 { fail brotli_fail() } else { second - 1 } }
+            else if code == 11 { second + 1 }
+            else if code == 12 { if second < 2 { fail brotli_fail() } else { second - 2 } }
+            else if code == 13 { second + 2 }
+            else if code == 14 { if second < 3 { fail brotli_fail() } else { second - 3 } }
+            else { second + 3 }
+        if d == 0 { fail brotli_fail() }
+        return (d, code != 0)
+    }
+    if code < 16 + ndirect { return (code - 15, true) }
+    let dcode = code - ndirect - 16
+    let ndistbits = 1 + (dcode >> (npostfix + 1))
+    let hcode = dcode >> npostfix
+    let lcode = dcode & ((1 << npostfix) - 1)
+    let offset = ((2 + (hcode & 1)) << ndistbits) - 4
+    (((offset + extra) << npostfix) + lcode + ndirect + 1, true)
+}
+
+priv fn brotli_ferment(mut word: Vec<u8>, pos: u64) -> u64 {
+    if pos >= word.len() { return 1 }
+    let b = word[pos]
+    if b < 192 {
+        if b >= 97 && b <= 122 { word[pos] = b ^ 32 }
+        return 1
+    }
+    if b < 224 {
+        if pos + 1 < word.len() { word[pos + 1] = word[pos + 1] ^ 32 }
+        return 2
+    }
+    if pos + 2 < word.len() { word[pos + 2] = word[pos + 2] ^ 5 }
+    3
+}
+
+priv fn brotli_transform(base: [u8], tid: u64) -> Vec<u8> fails { Error } {
+    if tid >= 121 { fail brotli_fail() }
+    let kind = BROTLI_XF_KIND[tid].to_u64()
+    let mut_word: Vec<u8> = [b for b in base]
+    if kind == 1 { let _ = brotli_ferment(mut mut_word, 0) }
+    else if kind == 2 {
+        let i: u64 = 0
+        while i < mut_word.len() { i = i + brotli_ferment(mut mut_word, i) }
+    } else if kind >= 3 && kind <= 11 {
+        let drop = kind - 2
+        if drop >= mut_word.len() { mut_word = [] } else { mut_word = [mut_word[i] for i in drop..mut_word.len()] }
+    } else if kind >= 12 {
+        let drop = kind - 11
+        if drop >= mut_word.len() { mut_word = [] } else { mut_word = [mut_word[i] for i in 0..(mut_word.len() - drop)] }
+    }
+    let out: Vec<u8> = []
+    for i in BROTLI_XF_PRE_AT[tid]..BROTLI_XF_PRE_AT[tid + 1] { out.push(BROTLI_XF_PRE[i]) }
+    for b in mut_word { out.push(b) }
+    for i in BROTLI_XF_SUF_AT[tid]..BROTLI_XF_SUF_AT[tid + 1] { out.push(BROTLI_XF_SUF[i]) }
+    move out
+}
+
+priv fn brotli_dict_word(dict: [u8], length: u64, word_id: u64) -> Vec<u8> fails { Error } {
+    if length < 4 || length > 24 { fail brotli_fail() }
+    let nbits = BROTLI_NDBITS[length].to_u64()
+    let nwords = 1 << nbits
+    let index = word_id % nwords
+    let tid = word_id >> nbits
+    let mut_off: u64 = 0
+    for len in 0..length {
+        let nb = BROTLI_NDBITS[len].to_u64()
+        let nw = if len < 4 { 0 } else { 1 << nb }
+        mut_off = mut_off + len * nw
+    }
+    let at = mut_off + index * length
+    if at + length > dict.len() { fail brotli_fail() }
+    brotli_transform(dict[at..at + length], tid)?
+}
+
+priv fn brotli_decompress(src: [u8], want: u64) -> Vec<u8> fails { Error } {
+    let br = br_new(src)
+    let wbits = read_wbits(mut br)?
+    let window = (1 << wbits) - 16
+    let out: Vec<u8> = []
+    let ring: Vec<u64> = [4, 11, 15, 16]
+    let dict = brotli_dict()
+    loop {
+        let last = br_bits(mut br, 1)? == 1
+        if last && br_bits(mut br, 1)? == 1 { break }
+        let mnibbles_code = br_bits(mut br, 2)?
+        let mnibbles = if mnibbles_code == 3 { 0 } else { mnibbles_code + 4 }
+        if mnibbles == 0 {
+            if br_bits(mut br, 1)? != 0 { fail brotli_fail() }
+            let skip_bytes = br_bits(mut br, 2)?
+            let skip = if skip_bytes == 0 { 0 } else { br_bits(mut br, skip_bytes * 8)? + 1 }
+            br_align(mut br)
+            let _ = br_bytes(mut br, skip)?
+            continue
+        }
+        let mlen = br_bits(mut br, mnibbles * 4)? + 1
+        if !last && br_bits(mut br, 1)? == 1 {
+            br_align(mut br)
+            let raw = br_bytes(mut br, mlen)?
+            for b in raw { out.push(b) }
+            continue
+        }
+        let produced0 = out.len()
+        let lit_b = read_blk(mut br)?
+        let cmd_b = read_blk(mut br)?
+        let dist_b = read_blk(mut br)?
+        let npostfix = br_bits(mut br, 2)?
+        let ndirect = br_bits(mut br, 4)? << npostfix
+        let modes: Vec<u64> = []
+        for _ in 0..lit_b.ntypes { modes.push(br_bits(mut br, 2)?) }
+        let ntrees_l = read_nbltypes(mut br)?
+        let cmap_l = if ntrees_l >= 2 { read_context_map(mut br, 64 * lit_b.ntypes, ntrees_l)? } else { [0 for _ in 0..(64 * lit_b.ntypes)] }
+        let ntrees_d = read_nbltypes(mut br)?
+        let cmap_d = if ntrees_d >= 2 { read_context_map(mut br, 4 * dist_b.ntypes, ntrees_d)? } else { [0 for _ in 0..(4 * dist_b.ntypes)] }
+        let lit_h: Vec<BrHuff> = []
+        for _ in 0..ntrees_l { lit_h.push(read_huffman(mut br, 256)?) }
+        let cmd_h: Vec<BrHuff> = []
+        for _ in 0..cmd_b.ntypes { cmd_h.push(read_huffman(mut br, 704)?) }
+        let dist_alpha = 16 + ndirect + (48 << npostfix)
+        let dist_h: Vec<BrHuff> = []
+        for _ in 0..ntrees_d { dist_h.push(read_huffman(mut br, dist_alpha)?) }
+        loop {
+            if out.len() - produced0 >= mlen { break }
+            if cmd_b.left == 0 {
+                cmd_b = read_block_type(cmd_b, mut br)?
+                cmd_b.left = read_block_count(cmd_b.len_h, mut br)?
+            }
+            cmd_b.left = cmd_b.left - 1
+            let cmd = huff_read(cmd_h[cmd_b.btype], mut br)?
+            let (ins_code, copy_code, implicit) = decode_cmd(cmd)
+            let insert = INS_BASE[ins_code] + br_bits(mut br, INS_EXTRA[ins_code])?
+            let copy = COPY_BASE[copy_code] + br_bits(mut br, COPY_EXTRA[copy_code])?
+            for _ in 0..insert {
+                if out.len() - produced0 >= mlen { break }
+                if lit_b.left == 0 {
+                    lit_b = read_block_type(lit_b, mut br)?
+                    lit_b.left = read_block_count(lit_b.len_h, mut br)?
+                }
+                lit_b.left = lit_b.left - 1
+                let p1: u8 = if out.is_empty() { 0 } else { out[out.len() - 1] }
+                let p2: u8 = if out.len() < 2 { 0 } else { out[out.len() - 2] }
+                let cid = lit_context(modes[lit_b.btype], p1, p2)
+                let tree = cmap_l[64 * lit_b.btype + cid]
+                if tree >= lit_h.len() { fail brotli_fail() }
+                out.push(huff_read(lit_h[tree], mut br)?.to_u8())
+            }
+            if out.len() - produced0 == mlen { break }
+            let mut_push: bool = false
+            let distance = if implicit { ring[0] } else {
+                if dist_b.left == 0 {
+                    dist_b = read_block_type(dist_b, mut br)?
+                    dist_b.left = read_block_count(dist_b.len_h, mut br)?
+                }
+                dist_b.left = dist_b.left - 1
+                let tree = cmap_d[4 * dist_b.btype + dist_context(copy)]
+                if tree >= dist_h.len() { fail brotli_fail() }
+                let dcode = huff_read(dist_h[tree], mut br)?
+                let extra_n = if dcode < 16 + ndirect { 0 } else { 1 + ((dcode - ndirect - 16) >> (npostfix + 1)) }
+                let extra = br_bits(mut br, extra_n)?
+                let (dist, push) = resolve_distance(dcode, extra, npostfix, ndirect, ring)?
+                mut_push = push
+                dist
+            }
+            let max_back = std.num.min(window, out.len())
+            if distance <= max_back {
+                if distance == 0 || distance > out.len() { fail brotli_fail() }
+                for _ in 0..copy {
+                    let b = out[out.len() - distance]
+                    out.push(b)
+                }
+                if mut_push {
+                    ring[3] = ring[2]; ring[2] = ring[1]; ring[1] = ring[0]; ring[0] = distance
+                }
+            } else {
+                let word = brotli_dict_word(dict, copy, distance - max_back - 1)?
+                for b in word { out.push(b) }
+            }
+            if out.len() - produced0 > mlen { fail brotli_fail() }
+        }
+        if out.len() - produced0 != mlen { fail brotli_fail() }
+        if last { break }
+    }
+    if want > 0 && out.len() != want { fail brotli_fail() }
+    move out
+}
+
+priv fn bw_bits(mut bits: Vec<u64>, v: u64, n: u64) {
+    for i in 0..n { bits.push((v >> i) & 1) }
+}
+
+priv fn bw_bytes(bits: [u64]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < bits.len() {
+        let byte: u64 = 0
+        for k in 0..8 {
+            if i + k < bits.len() && bits[i + k] == 1 { byte = byte | (1 << k) }
+        }
+        out.push(byte.to_u8())
+        i = i + 8
+    }
+    move out
+}
+
+/// Valid Brotli made of uncompressed meta-blocks.
+priv fn brotli_compress(src: [u8]) -> Vec<u8> {
+    let bits: Vec<u64> = []
+    bw_bits(mut bits, 0, 1)
+    let at: u64 = 0
+    while at < src.len() {
+        let n = std.num.min(src.len() - at, 65536)
+        bw_bits(mut bits, 0, 1)
+        bw_bits(mut bits, 0, 2)
+        bw_bits(mut bits, n - 1, 16)
+        bw_bits(mut bits, 1, 1)
+        while bits.len() % 8 != 0 { bits.push(0) }
+        for i in 0..n { bw_bits(mut bits, src[at + i].to_u64(), 8) }
+        at = at + n
+    }
+    bw_bits(mut bits, 1, 1)
+    bw_bits(mut bits, 1, 1)
+    bw_bytes(bits)
+}

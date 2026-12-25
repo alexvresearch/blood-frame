@@ -255,11 +255,13 @@ test "json comes back as it was" {
     let f = Frame.new().with("i", .I64([1, -2]))?.with("f", .F64([0.1, std.f64.NAN]))?.with("s", .Str([.Some("é \"/\\\n"), .None]))?.with("b", .Bool([true, false]))?
     assert read_json(f.to_json())?.equals(f)
     assert read_json(f.to_json(.Lines), true)?.equals(f)
-    for bad in ["{", "{}", "[1]", "[{\"a\":1},{\"a\":\"x\"}]"] {
+    for bad in ["{", "{}", "[1]"] {
         assert try { let _ = read_json(bad)?; false } catch { Error.BadJson => true, _ => false }
     }
     let nested = read_json("[{\"a\":[1,true,{\"k\":2}]},{\"a\":null}]")?
     assert nested.column("a")?.dtype() == "object"
+    let mixed = read_json("[{\"a\":1},{\"a\":\"x\"},{\"a\":null}]")?
+    assert mixed.column("a")?.dtype() == "object"
     let js = nested.to_json()
     assert js.contains("[1,true,{\"k\":2}]") || js.contains("[1, true, {\"k\": 2}]")
 }

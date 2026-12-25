@@ -88,15 +88,17 @@ pub fn read_json_nested(text: str) -> Frame fails { Error } {
 priv fn nested_column(v: [std.json.Value]) -> Column fails { Error } {
     let nested = false
     for x in v { if x.is_array() || x.is_object() { nested = true } }
-    if nested {
-        let out: Vec<Option<Nest>> = []
-        for x in v {
-            if x.is_null() { out.push(.None); continue }
-            out.push(.Some(nest_from_json(x)?))
-        }
-        return Column.Nest(move out)
+    if nested { return nest_cells(v)? }
+    try { column_of(v)? } catch { Error.BadJson => nest_cells(v)?, e => fail e }
+}
+
+priv fn nest_cells(v: [std.json.Value]) -> Column fails { Error } {
+    let out: Vec<Option<Nest>> = []
+    for x in v {
+        if x.is_null() { out.push(.None); continue }
+        out.push(.Some(nest_from_json(x)?))
     }
-    column_of(v)?
+    Column.Nest(move out)
 }
 
 priv fn nest_from_json(v: std.json.Value) -> Nest fails { Error } {

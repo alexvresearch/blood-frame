@@ -41,7 +41,8 @@ pub fn read_excel_sheet(data: [u8], sheet: str) -> Frame fails { Error } {
 /// Reads a sheet after skipping `skiprows` rows. Without `header`, columns are `Unnamed`.
 /// `usecols` keeps only those names, in that order. `nrows` caps data rows after the header.
 /// `na_values` are extra missing markers. With `keep_default_na`, pandas NA words are missing too.
-pub fn read_excel_opts(data: [u8], sheet: str, skiprows: u64 = 0, header: bool = true, usecols: [str] = NO_NAMES, nrows: Option<u64> = .None, na_values: [str] = NO_NAMES, keep_default_na: bool = true) -> Frame fails { Error } {
+/// `skipfooter` drops that many rows from the bottom of the sheet. `index_col` becomes the row index.
+pub fn read_excel_opts(data: [u8], sheet: str, skiprows: u64 = 0, header: bool = true, usecols: [str] = NO_NAMES, nrows: Option<u64> = .None, na_values: [str] = NO_NAMES, keep_default_na: bool = true, skipfooter: u64 = 0, index_col: Option<str> = .None) -> Frame fails { Error } {
     let files = zip_read(data)?
     let names = workbook_sheets(files)?
     let want = if sheet.is_empty() { if names.is_empty() { "Sheet1" } else { names[0].clone() } } else { sheet.clone() }
@@ -55,8 +56,9 @@ pub fn read_excel_opts(data: [u8], sheet: str, skiprows: u64 = 0, header: bool =
         parse_date_styles(try { std.text.from_utf8_slice(st)? } catch { std.Malformed { .. } => "" })
     } else { [] }
     let date1904 = workbook_date1904(files)
-    let f = sheet_to_frame(xml, shared, styles, date1904, skiprows, header, nrows, na_values, keep_default_na)?
-    if usecols.is_empty() { f } else { f.select(usecols)? }
+    let f = sheet_to_frame(xml, shared, styles, date1904, skiprows, header, nrows, na_values, keep_default_na, skipfooter)?
+    let picked = if usecols.is_empty() { f } else { f.select(usecols)? }
+    if index_col is .Some(name) { picked.set_index([name.clone()])? } else { picked }
 }
 
 /// Excel serial day to microseconds since 1970. The 1900 system uses the 1899-12-30 origin.
@@ -165,10 +167,10 @@ priv fn xml_esc(s: str) -> str {
     s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 }
 
-priv fn sheet_to_frame(xml: str, shared: [str], styles: [bool], date1904: bool, skiprows: u64, header: bool, nrows: Option<u64>, na_values: [str], keep_default_na: bool) -> Frame fails { Error } {
+priv fn sheet_to_frame(xml: str, shared: [str], styles: [bool], date1904: bool, skiprows: u64, header: bool, nrows: Option<u64>, na_values: [str], keep_default_na: bool, skipfooter: u64) -> Frame fails { Error } {
     let all = xml_rows(xml)
-    if skiprows >= all.len() { return Frame.new() }
-    let rows = all[skiprows..]
+    if skiprows + skipfooter >= all.len() { return Frame.new() }
+    let rows = all[skiprows..all.len() - skipfooter]
     if rows.is_empty() { return Frame.new() }
     let start: u64 = 0
     let width: u64 = 0

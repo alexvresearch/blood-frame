@@ -1,0 +1,142 @@
+/// Further `DataFrame` operations lifted from column methods: cumulative products and
+/// extrema, interpolation, `combine_first`, column-wise drops, `where`/`mask`, rolling
+/// windows, and the remaining numeric reductions.
+namespace df
+
+priv fn each_num(f: Frame, kind: str, window: u64, agg: Agg, min_periods: Option<u64>, center: bool) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        let col = if f.cols[i].numbers().is_none() {
+            if kind == "rolling" || kind == "expanding" { continue }
+            f.cols[i].clone()
+        } else if kind == "cumprod" { f.cols[i].cumprod()? }
+        else if kind == "cummin" { f.cols[i].cummin()? }
+        else if kind == "cummax" { f.cols[i].cummax()? }
+        else if kind == "interpolate" { f.cols[i].interpolate()? }
+        else if kind == "rolling" { f.cols[i].rolling(window, agg, min_periods, center)? }
+        else { f.cols[i].expanding(agg, if min_periods is .Some(n) { n } else { 1 })? }
+        append(mut out, f.names[i].clone(), col)?
+    }
+    out.index = f.index.clone()
+    move out
+}
+
+pub fn Frame.cumprod(f: Frame) -> Frame fails { Error } { each_num(f, "cumprod", 0, .Sum, .None, false)? }
+pub fn Frame.cummin(f: Frame) -> Frame fails { Error } { each_num(f, "cummin", 0, .Sum, .None, false)? }
+pub fn Frame.cummax(f: Frame) -> Frame fails { Error } { each_num(f, "cummax", 0, .Sum, .None, false)? }
+
+/// Fills numeric gaps on a straight line (`DataFrame.interpolate`).
+pub fn Frame.interpolate(f: Frame) -> Frame fails { Error } { each_num(f, "interpolate", 0, .Sum, .None, false)? }
+
+/// Fills missing cells from `other` where this table is missing (`DataFrame.combine_first`).
+pub fn Frame.combine_first(f: Frame, other: Frame) -> Frame fails { Error } {
+    if f.rows != other.rows { fail Error.BadLength { expected: f.rows, actual: other.rows } }
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        let name = f.names[i].clone()
+        if has(other.names, name) {
+            let .Some(j) = index_at(other, name) else { fail Error.NoColumn { name: name.clone() } }
+            append(mut out, name, f.cols[i].combine_first(other.cols[j].clone())?)?
+        } else {
+            append(mut out, name, f.cols[i].clone())?
+        }
+    }
+    for j in 0..other.names.len() {
+        if !has(f.names, other.names[j]) { append(mut out, other.names[j].clone(), other.cols[j].clone())? }
+    }
+    out.index = f.index.clone()
+    move out
+}
+
+priv fn index_at(f: Frame, name: str) -> Option<u64> {
+    for i in 0..f.names.len() { if f.names[i] == name { return .Some(i) } }
+    .None
+}
+
+/// Drops columns that are entirely missing, or that contain any missing value when `how_all` is false
+/// (`DataFrame.dropna(axis=1)`).
+pub fn Frame.dropna_cols(f: Frame, how_all: bool = false) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        let present = f.cols[i].count()
+        let keep = if how_all { present > 0 } else { present == f.rows }
+        if keep { append(mut out, f.names[i].clone(), f.cols[i].clone())? }
+    }
+    out.index = f.index.clone()
+    move out
+}
+
+/// Keeps values where the row mask is true (`DataFrame.where` with one mask for every column).
+pub fn Frame.where_mask(f: Frame, mask: [bool]) -> Frame fails { Error } {
+    if mask.len() != f.rows { fail Error.BadLength { expected: f.rows, actual: mask.len() } }
+    let out = Frame.new()
+    for i in 0..f.names.len() { append(mut out, f.names[i].clone(), f.cols[i].where_(mask)?)? }
+    out.index = f.index.clone()
+    move out
+}
+
+/// Leaves values missing where the row mask is true (`DataFrame.mask`).
+pub fn Frame.mask_rows(f: Frame, mask: [bool]) -> Frame fails { Error } {
+    if mask.len() != f.rows { fail Error.BadLength { expected: f.rows, actual: mask.len() } }
+    let out = Frame.new()
+    for i in 0..f.names.len() { append(mut out, f.names[i].clone(), f.cols[i].mask(mask)?)? }
+    out.index = f.index.clone()
+    move out
+}
+
+/// Keeps a cell when the matching cell of `cond` is true (`DataFrame.where`).
+pub fn Frame.where_frame(f: Frame, cond: Frame) -> Frame fails { Error } {
+    if cond.rows != f.rows { fail Error.BadLength { expected: f.rows, actual: cond.rows } }
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        let name = f.names[i].clone()
+        let .Some(j) = index_at(cond, name) else { fail Error.NoColumn { name: name.clone() } }
+        let .Bool(flags) = cond.cols[j] else { fail Error.BadType { name: cond.cols[j].dtype() } }
+        append(mut out, name, f.cols[i].where_(flags)?)?
+    }
+    out.index = f.index.clone()
+    move out
+}
+
+pub fn Frame.rolling(f: Frame, window: u64, agg: Agg, min_periods: Option<u64> = .None, center: bool = false) -> Frame fails { Error } {
+    each_num(f, "rolling", window, agg, min_periods, center)?
+}
+pub fn Frame.expanding(f: Frame, agg: Agg, min_periods: u64 = 1) -> Frame fails { Error } {
+    each_num(f, "expanding", 0, agg, .Some(min_periods), false)?
+}
+
+priv fn reduce_stat(f: Frame, kind: str, ddof: u64) -> Frame fails { Error } {
+    let out = Frame.new()
+    for name in numeric_names(f) {
+        let c = f.column(name)?.clone()
+        let v = if kind == "sem" { c.sem(ddof)? } else if kind == "skew" { c.skew()? } else { c.kurt()? }
+        append(mut out, name.clone(), Column.F64([v]))?
+    }
+    move out
+}
+pub fn Frame.sem(f: Frame, ddof: u64 = 1) -> Frame fails { Error } { reduce_stat(f, "sem", ddof)? }
+pub fn Frame.skew(f: Frame) -> Frame fails { Error } { reduce_stat(f, "skew", 1)? }
+pub fn Frame.kurt(f: Frame) -> Frame fails { Error } { reduce_stat(f, "kurt", 1)? }
+
+pub fn Frame.isnull(f: Frame) -> Frame fails { Error } { f.isna()? }
+pub fn Frame.notnull(f: Frame) -> Frame fails { Error } { f.notna()? }
+
+/// Converts every column that can become `to` (`DataFrame.astype` of one type).
+pub fn Frame.astype(f: Frame, to: Type) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() { append(mut out, f.names[i].clone(), f.cols[i].astype(to)?)? }
+    out.index = f.index.clone()
+    move out
+}
+
+/// First present value of each column, as text.
+pub fn Frame.first_valid(f: Frame) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        let at: Option<u64> = .None
+        for r in 0..f.rows { if !missing_at(f.cols[i], r) { at = .Some(r); break } }
+        let word = if at is .Some(r) { text_at(f.cols[i], r) } else { "" }
+        append(mut out, f.names[i].clone(), Column.Str([if at.is_some() { Option.Some(word) } else { Option.None }]))?
+    }
+    move out
+}
