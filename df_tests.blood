@@ -1,0 +1,365 @@
+namespace df
+
+fn sales() -> Frame fails { Error, csv.Error } {
+    read_csv("city,units,price\nOslo,3,1.5\nRome,1,\nOslo,5,2.5\nLima,2,4\nRome,7,3\n")?
+}
+
+test "csv columns get the narrowest type" {
+    let f = read_csv("a,b,c,d,e\n1,1.5,true,x,\n-2,3,false,7,\n")?
+    assert f.rows() == 2
+    assert f.column("a")? == Column.I64([1, -2])
+    assert f.column("b")? == Column.F64([1.5, 3.0])
+    assert f.column("c")? == Column.Bool([true, false])
+    assert f.column("d")? == text(["x", "7"])
+    let .F64(e) = f.column("e")? else { return }
+    assert e[0] != e[0] && e[1] != e[1]
+}
+
+test "integers with gaps become floats and huge ones stay text" {
+    let f = read_csv("a,b\n1,99999999999999999999\n,1\n")?
+    let a = f.numbers("a")?
+    assert a[0] == 1.0 && a[1] != a[1]
+    assert f.column("b")? == text(["99999999999999999999", "1"])
+}
+
+test "csv round trip keeps quotes commas newlines and lone blanks" {
+    let f = Frame.new().with("t", text(["a,b", "say \"hi\"", "two\nlines", ""]))?
+    let back = read_csv(f.to_csv())?
+    assert back == Frame.new().with("t", .Str([.Some("a,b"), .Some("say \"hi\""), .Some("two\nlines"), .None]))?
+    let s = sales()?.select(["city", "units"])?
+    assert read_csv(s.to_csv())? == s
+}
+
+fn bad_line(text: str) -> u64 fails { csv.Error, Error } {
+    try { let _ = read_csv(text)?; 0 } catch {
+        Error.RaggedRow { line, .. } => line,
+        Error.BadText { line } => line,
+        csv.Error.UnclosedQuote { .. } => 998,
+        _ => ?,
+    }
+}
+
+test "bad csv is refused with the line it starts on" {
+    assert bad_line("a,b\n1,2,3\n")? == 2
+    assert bad_line("a,b\n1,2\n\n\"x\ny\",2\n1,2,3\n")? == 6
+    assert bad_line("a,b\n\"1,2\n")? == 998
+    assert bad_line("a,b\n1,2")? == 0
+    assert read_csv("")?.names().len() == 0
+}
+
+test "filter select take and head" {
+    let f = sales()?
+    assert f.where_num("units") { x => x > 2.0 }?.column("city")? == text(["Oslo", "Oslo", "Rome"])
+    assert f.where_eq("city", "Rome")?.column("units")? == Column.I64([1, 7])
+    assert f.head(2).rows() == 2 && f.head(99).rows() == 5
+    assert f.take([4, 0, 0])?.column("units")? == Column.I64([7, 3, 3])
+    assert (try f.take([5])) is .Err(.RowOutOfBounds { .. })
+    assert (try f.filter([true])) is .Err(.BadLength { .. })
+    assert (try f.select(["nope"])) is .Err(.NoColumn { .. })
+    assert (try f.numbers("city")) is .Err(.BadType { .. })
+}
+
+test "sort is stable both ways and puts missing values last" {
+    let f = sales()?
+    assert f.sort_by("city")?.column("units")? == Column.I64([2, 3, 5, 1, 7])
+    assert f.sort_by("city", true)?.column("units")? == Column.I64([1, 7, 3, 5, 2])
+    assert f.sort_by("price")?.column("units")? == Column.I64([3, 5, 7, 2, 1])
+}
+
+test "aggregates skip NaN" {
+    let out = sales()?.agg(["city"], [("units", .Sum), ("price", .Mean), ("price", .Count), ("price", .Max)])?
+    assert out.column("city")? == text(["Lima", "Oslo", "Rome"])
+    assert out.column("units_sum")? == Column.I64([2, 8, 8])
+    assert out.column("price_mean")? == Column.F64([4.0, 2.0, 3.0])
+    assert out.column("price_count")? == Column.I64([1, 2, 1])
+    assert out.column("price_max")? == Column.F64([4.0, 2.5, 3.0])
+}
+
+test "a group of only NaN has no mean and a zero count" {
+    let f = Frame.new().with("k", .I64([1, 1]))?.with("v", .F64([std.f64.NAN, std.f64.NAN]))?
+    let out = f.agg(["k"], [("v", .Mean), ("v", .Min), ("v", .Count)])?
+    let mean = out.numbers("v_mean")?
+    let low = out.numbers("v_min")?
+    assert mean[0] != mean[0] && low[0] != low[0]
+    assert out.column("v_count")? == Column.I64([0])
+}
+
+test "float keys treat signed zeros and NaNs as equal" {
+    let f = Frame.new().with("k", .F64([0.0, -0.0, std.f64.NAN, std.f64.NAN]))?
+    assert f.group_by(["k"], true, false)?.len() == 2 && f.group_by(["k"])?.len() == 1
+}
+
+test "inner join keeps every match and renames clashes" {
+    let left = Frame.new().with("k", text(["a", "b", "c"]))?.with("v", .I64([1, 2, 3]))?
+    let right = Frame.new().with("k", text(["b", "a", "b"]))?.with("v", .I64([10, 20, 30]))?
+    let out = left.merge(right, ["k"])?
+    assert out.column("k")? == text(["a", "b", "b"])
+    assert out.column("v_x")? == Column.I64([1, 2, 2])
+    assert out.column("v_y")? == Column.I64([20, 10, 30])
+}
+
+test "random joins and two-key groups match brute force" (seed: u64) {
+    let x = seed * 7919 + 13
+    let a: Vec<i64> = []
+    let b: Vec<i64> = []
+    for _ in 0u64..40 {
+        x = (x * 1103515245 + 12345) % 2147483648
+        a.push((x / 65536 % 5).to_i64())
+        x = (x * 1103515245 + 12345) % 2147483648
+        b.push((x / 65536 % 4).to_i64())
+    }
+    let f = Frame.new().with("a", .I64(a.clone()))?.with("b", .I64(b.clone()))?
+    let g = Frame.new().with("a", .I64(b.clone()))?
+    let matches: u64 = 0
+    for p in a { for q in b { if p == q { matches = matches + 1 } } }
+    assert f.merge(g, ["a"])?.rows() == matches
+
+    let out = f.agg(["a", "b"], [("a", .Count)])?
+    let .I64(ka) = out.column("a")? else { return }
+    let .I64(kb) = out.column("b")? else { return }
+    let .I64(n) = out.column("a_count")? else { return }
+    let total: i64 = 0
+    for i in 0..out.rows() {
+        let want: i64 = 0
+        for r in 0..a.len() { if a[r] == ka[i] && b[r] == kb[i] { want = want + 1 } }
+        assert n[i] == want
+        total = total + want
+    }
+    assert total == 40
+}
+
+test "to_array lays columns side by side" {
+    let f = Frame.new().with("a", .I64([1, 2]))?.with("b", .Bool([true, false]))?
+    let m = f.to_array(["b", "a"])?
+    assert m.shape() == [2u64, 2u64]
+    assert m.values() == [1.0f64, 1.0, 0.0, 2.0]
+}
+
+test "number sorting handles signs, zeros, infinities and NaN" {
+    let inf = std.f64.INFINITY
+    let f = Frame.new()
+        .with("x", .F64([2.5, std.f64.NAN, -1.0, 0.0, -inf, -0.0, inf, -1e-300, std.f64.NAN]))?
+        .with("row", .I64([0, 1, 2, 3, 4, 5, 6, 7, 8]))?
+    assert f.sort_by("x")?.column("row")? == Column.I64([4, 2, 7, 3, 5, 0, 6, 1, 8])
+    assert f.sort_by("x", true)?.column("row")? == Column.I64([6, 0, 3, 5, 7, 2, 4, 1, 8])
+    let g = Frame.new().with("i", .I64([0, i64.MAX, -1, i64.MIN, 1]))?
+    assert g.sort_by("i")?.column("i")? == Column.I64([i64.MIN, -1, 0, 1, i64.MAX])
+    let b = Frame.new().with("b", .Bool([true, false, true]))?
+    assert b.sort_by("b")?.column("b")? == Column.Bool([false, true, true])
+}
+
+test "left join keeps unmatched rows and only changes types when it must" {
+    let left = Frame.new().with("k", text(["a", "b"]))?
+    let right = Frame.new().with("k", text(["a"]))?.with("n", .I64([5]))?.with("s", text(["x"]))?
+    let out = left.merge(right, ["k"], .Left)?
+    assert out.column("k")? == text(["a", "b"])
+    assert out.column("s")? == Column.Str([.Some("x"), .None])
+    let n = out.numbers("n")?
+    assert n[0] == 5.0 && n[1] != n[1]
+    assert left.head(1).merge(right, ["k"], .Left)?.column("n")? == Column.I64([5])
+}
+
+test "missing text is not empty text" {
+    let c = Column.Str([.Some(""), .None])
+    assert c.isna() == [false, true] && c.count() == 1
+    assert c.fillna_str("?")? == text(["", "?"])
+    assert c.str_len()?.isna() == [false, true]
+}
+
+test "bad arguments are refused" {
+    let c = Column.F64([1.0, 2.0])
+    assert (try c.quantile(1.5)) is .Err(.BadArgument { .. })
+    assert (try c.cut([1.0, 1.0, 2.0])) is .Err(.BadArgument { .. })
+    assert (try c.rolling(2, .Any)) is .Err(.BadArgument { .. })
+    assert (try c.dt_year()) is .Err(.BadType { .. })
+    assert (try c.str_lower()) is .Err(.BadType { .. })
+    assert (try c.add(Column.F64([1.0]))) is .Err(.BadLength { .. })
+    assert (try text(["x"]).to_datetime()) is .Err(.BadTime { .. })
+    let f = Frame.new().with("k", .I64([1, 1]))?.with("c", text(["a", "a"]))?
+    assert (try f.pivot(["k"], "c", "k")) is .Err(.DuplicateEntry)
+    assert (try f.rename([("k", "c")])) is .Err(.DuplicateColumn { .. })
+    assert (try f.drop(["zz"])) is .Err(.NoColumn { .. })
+    assert (try f.merge(f, NO_NAMES)) is .Err(.BadArgument { .. })
+    assert (try f.with("d", .I64([1]))) is .Err(.BadLength { .. })
+}
+
+test "dates before and after 1970 come back from their parts" {
+    let t = timestamp(1583, 1, 1) ?? 0
+    let c = date_range(t, 3000, .Every(97 * DAY + 12345678901))?
+    let .I64(y) = c.dt_year()? else { return }
+    let .I64(m) = c.dt_month()? else { return }
+    let .I64(d) = c.dt_day()? else { return }
+    let .Time(v) = c.dt_normalize()? else { return }
+    for i in 0..v.len() { assert timestamp(y[i], m[i], d[i]) == Option.Some(v[i]) }
+    assert timestamp(2023, 2, 29).is_none() && timestamp(2024, 2, 29).is_some()
+}
+
+test "csv keeps times and to_string lines columns up" {
+    let f = read_csv("d,n\n2024-01-01,5\n,12\n", csv.Options.rfc4180(), ["d"])?
+    assert f.column("d")?.dtype() == "datetime64[us]"
+    assert std.text.from_utf8_slice(f.to_csv())? == "d,n\n2024-01-01,5\n,12\n"
+    assert f.to_string() == "         d   n\n2024-01-01   5\n       NaT  12"
+}
+
+test "sample takes different rows and repeats with its seed" {
+    let f = Frame.new().with("i", .I64([i for i in 0i64..50]))?
+    let a = f.sample(20, 7)?
+    assert a == f.sample(20, 7)? && a != f.sample(20, 8)?
+    assert a.column("i")?.nunique() == 20
+    assert (try f.sample(51, 1)) is .Err(.BadArgument { .. })
+}
+
+test "group sums do not collect rounding errors" {
+    let f = Frame.new().with("k", .I64([i % 2 for i in 0i64..2000]))?.with("v", .F64([0.1 for _ in 0i64..2000]))?
+    assert f.agg(["k"], [("v", .Sum), ("v", .Mean)])?.column("v_sum")? == Column.F64([100.0, 100.0])
+}
+
+test "quantiles found by selection equal those found by sorting" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let n = r.below(400) + 1
+    let kinds = r.below(300) + 1
+    let v: Vec<f64> = [r.below(kinds).to_f64() for _ in 0..n]
+    let sorted = v.clone()
+    std.slice.sort_unstable_by(mut sorted) { a, b => compare_f64(a, b) }
+    for q in [0.0f64, 0.01, 0.25, 0.5, 0.77, 1.0] {
+        assert quantile_of(v.clone(), q) == quantile_sorted(sorted, q)
+    }
+    let f = Frame.new().with("v", .F64(v.clone()))?
+    let d = f.describe()?.numbers("v")?
+    assert d[4] == quantile_sorted(sorted, 0.25) && d[5] == quantile_sorted(sorted, 0.5) && d[6] == quantile_sorted(sorted, 0.75)
+    assert Column.F64(v.clone()).nunique() == sorted_kinds(sorted)
+}
+fn sorted_kinds(v: [f64]) -> u64 { let n: u64 = 1; for i in 1..v.len() { if v[i] != v[i - 1] { n = n + 1 } }; n }
+
+test "regular expressions refuse what they cannot do" {
+    for p in ["(a)\\1", "a(?=b)", "(?<=a)b", "(?!a)", "a*+", "(?i:a)", "[a", "(", "a{3,1}", "\\q"] {
+        assert try { let _ = Regex.new(p)?; false } catch { Error.BadPattern { .. } => true, _ => false }
+    }
+}
+test "a pattern that makes backtracking matchers hang is quick" {
+    let s = ""
+    for _ in 0..3000 { s.push("a") }
+    assert !Regex.new("(a+)+b")?.is_match(s)
+    assert !Regex.new("(a|a)*c")?.is_match(s)
+    assert Regex.new("(a*)*$")?.is_match(s)
+}
+test "regular expressions on one text" {
+    let r = Regex.new("(?P<key>\\w+)=(\\d+)?")?
+    assert r.groups() == 2
+    assert r.replace("a=1, b=", "\\g<key>:\\2")? == "a:1, b:"
+    let .Some(m) = r.find("b=") else { assert false; return }
+    assert m == [Option.Some("b="), .Some("b"), .None]
+    assert Regex.new(", *")?.split("a,b,  c", 1) == [Option.Some("a"), .Some("b,  c")]
+}
+test "json comes back as it was" {
+    let f = Frame.new().with("i", .I64([1, -2]))?.with("f", .F64([0.1, std.f64.NAN]))?.with("s", .Str([.Some("é \"/\\\n"), .None]))?.with("b", .Bool([true, false]))?
+    assert read_json(f.to_json())?.equals(f)
+    assert read_json(f.to_json(.Lines), true)?.equals(f)
+    for bad in ["{", "{}", "[1]", "[{\"a\":[1]}]", "[{\"a\":1},{\"a\":\"x\"}]"] {
+        assert try { let _ = read_json(bad)?; false } catch { Error.BadJson => true, _ => false }
+    }
+}
+test "whole tables" {
+    let f = Frame.new().with("a", .I64([1, 2]))?.with("b", .I64([3, 4]))?
+    let g = f.clone().with("b", .I64([3, 9]))?
+    let d = f.compare(g)?
+    assert d.rows() == 1 && d.column("other")? == Column.Str([.Some("9")])
+    assert f.apply() { c => c.cumsum()? }?.column("b")? == Column.I64([3, 7])
+    assert f.dtypes() == ["int64", "int64"]
+    let (q, r) = Column.I64([7, -7]).divmod(.I64([2, 2]))?
+    assert q == Column.I64([3, -4]) && r == Column.I64([1, 1])
+    let noon = Column.Time([12 * HOUR, DAY, NAT])
+    assert noon.dt_at_time(12 * HOUR)? == [true, false, false]
+}
+
+test "str encode/decode and table helpers" {
+    let words = Column.Str([.Some("hi"), .None, .Some("é")])
+    let enc = words.str_encode()?
+    assert enc[0] == .Some([104u8, 105]) && enc[1] == .None
+    assert str_decode(enc)? == words
+    assert try { let _ = str_decode([.Some([255u8])])?; false } catch { Error.BadText { .. } => true, _ => false }
+    let f = from_dict([("a", Column.I64([1, 2, 3])), ("tags", Column.Str([.Some("x,y"), .None, .Some("z")]))])?
+    assert !f.empty() && f.ndim() == 2 && f.column("a")?.ndim() == 1 && !f.column("a")?.empty()
+    assert f.column("a")?.to_list() == ["1", "2", "3"]
+    let (rest, popped) = f.pop("tags")?
+    assert rest.names() == ["a"] && popped.len() == 3
+    assert rest.squeeze()? == Column.I64([1, 2, 3])
+    assert rest.pipe<u64, Error> { t => t.rows() } == 3
+    let tr = f.truncate(.Some(1), .Some(2))
+    assert tr.rows() == 2 && tr.column("a")? == Column.I64([2, 3])
+    let ex = f.explode("tags", ",")?
+    assert ex.rows() == 4 && ex.column("a")? == Column.I64([1, 1, 2, 3])
+    assert ex.column("tags")? == Column.Str([.Some("x"), .Some("y"), .None, .Some("z")])
+    let back = from_dict(f.to_dict())?
+    assert back.equals(f)
+    let mem = f.memory_usage()
+    assert mem.rows() == 2 && mem.column("bytes")? == Column.I64([24, 4])
+    let md = rest.to_markdown()
+    assert md == "| a |\n| --- |\n| 1 |\n| 2 |\n| 3 |"
+    let html = rest.to_html()
+    assert html.contains("<th>a</th>") && html.contains("<td>2</td>")
+    let tex = rest.to_latex()
+    assert tex.contains("\\begin{tabular}{l}") && tex.contains("2 \\\\")
+}
+
+test "dt helpers and frame info, ewm, records, stack, align, combine, asof" {
+    let ts = Column.Time([DAY + 5 * SECOND + 123456, NAT])
+    assert ts.dt_unit()? == "us"
+    assert ts.dt_date()? == Column.Time([DAY, NAT])
+    assert ts.dt_nanosecond()? == Column.I64([0, 0])
+    assert ts.dt_as_unit("ms")? == Column.Time([DAY + 5 * SECOND + 123000, NAT])
+    assert ts.dt_as_unit("s")? == Column.Time([DAY + 5 * SECOND, NAT])
+    assert try { let _ = ts.dt_as_unit("ns")?; false } catch { Error.BadArgument { .. } => true, _ => false }
+    let f = Frame.new().with("a", .F64([1.0, std.f64.NAN, 3.0]))?.with("b", .F64([2.0, 4.0, 6.0]))?
+    assert f.keys() == ["a", "b"]
+    assert f.info().contains("3 rows, 2 columns")
+    assert f.column("a")?.nbytes() == 24
+    assert Column.I64([42]).item()? == "42"
+    assert f.asof(1)? == [.Some("1.0"), .Some("4.0")]
+    assert f.set_axis(["x", "y"])?.names() == ["x", "y"]
+    let em = f.ewm_mean(.Alpha(0.5))?
+    assert em.column("b")?.len() == 3
+    let ev = f.ewm_var(.Alpha(0.5))?
+    assert ev.rows() == 3
+    let es = f.ewm_std(.Alpha(0.5))?
+    assert es.rows() == 3
+    let recs: Vec<Vec<Option<str>>> = [[.Some("1"), .None], [.Some("2"), .Some("hi")]]
+    let rf = from_records(["k", "v"], recs)?
+    assert rf.to_records() == recs
+    let st = f.stack(true)?
+    assert st.rows() == 5 && st.names() == ["row", "column", "value"]
+    let g = Frame.new().with("b", .F64([10.0, 20.0, 30.0]))?.with("c", .F64([7.0, 8.0, 9.0]))?
+    let (fa, ga) = f.align(g)?
+    assert fa.names() == ["a", "b", "c"] && ga.names() == ["a", "b", "c"]
+    let comb = f.combine<Error>(g) { c1, c2 => c1.combine_first(c2)? }?
+    assert comb.names() == ["a", "b", "c"]
+}
+
+test "to_numpy, unstack, asfreq, query, eval, loc, iloc, at, iat and to_frame" {
+    let f = Frame.new()
+        .with("a", .F64([1.0, 2.0, 3.0]))?
+        .with("b", .F64([10.0, 20.0, 30.0]))?
+    let np = f.to_numpy()?
+    assert np.shape() == [3, 2] && np.values()[0] == 1.0 && np.values()[5] == 30.0
+    assert Column.I64([5, 6]).to_frame("z")?.names() == ["z"]
+    let ev = f.clone().eval("c", "a", "+", "b")?
+    assert ev.numbers("c")? == [11.0, 22.0, 33.0]
+    let q = f.query("a", ">=", 2.0)?
+    assert q.rows() == 2 && q.numbers("b")? == [20.0, 30.0]
+    assert f.at(1, "b")? == .Some("20.0") && f.iat(2, 0)? == .Some("3.0")
+    assert f.loc([0, 2], ["b"])?.numbers("b")? == [10.0, 30.0]
+    assert f.iloc([1], [1])?.numbers("b")? == [20.0]
+    assert f.isetitem(0, .F64([9.0, 8.0, 7.0]))?.numbers("a")? == [9.0, 8.0, 7.0]
+    assert f.axes().0 == 3 && f.items().len() == 2 && f.iterrows().len() == 3
+    let st = f.stack(false)?
+    let wide = st.unstack()?
+    assert wide.rows() == 3 && wide.names() == ["a", "b"]
+    let other = Frame.new().with("b", .F64([1.0, 2.0, 3.0]))?.with("d", .F64([4.0, 5.0, 6.0]))?
+    assert f.reindex_like(other)?.names() == ["b", "d"]
+    let tf = Frame.new()
+        .with("t", .Time([0, 2 * SECOND]))?
+        .with("v", .F64([10.0, 30.0]))?
+    let af = tf.asfreq("t", SECOND)?
+    assert af.rows() == 3 && af.numbers("v")? == [10.0, 10.0, 30.0]
+    assert Column.I64([7, 8]).at(1)? == .Some("8")
+}
