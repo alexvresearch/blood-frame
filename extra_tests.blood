@@ -93,6 +93,58 @@ test "excel round trip" {
     assert xx[0] == 1.5 && xx[1] != xx[1] && xx[2] == 3.0
 }
 
+test "iana zones cover tokyo and new york daylight time" {
+    assert known_time_zone("Asia/Tokyo")
+    assert known_time_zone("Pacific/Auckland")
+    assert time_zone_names().len() > 100
+    let winter = timestamp(2024, 1, 15, 12, 0, 0) ?? 0
+    let summer = timestamp(2024, 7, 15, 12, 0, 0) ?? 0
+    let ny_w = Column.Time([winter]).tz_localize("America/New_York")?
+    let ny_s = Column.Time([summer]).tz_localize("America/New_York")?
+    let .Tz(w) = ny_w else { return }
+    let .Tz(s) = ny_s else { return }
+    assert w.utc[0] == winter + 5 * HOUR
+    assert s.utc[0] == summer + 4 * HOUR
+    let tokyo = Column.Time([winter]).tz_localize("Asia/Tokyo")?
+    let .Tz(j) = tokyo else { return }
+    assert j.utc[0] == winter - 9 * HOUR
+    let kolkata = Column.Time([winter]).tz_localize("Asia/Kolkata")?
+    let .Tz(k) = kolkata else { return }
+    assert k.utc[0] == winter - (5 * HOUR + 30 * MINUTE)
+}
+
+test "parquet codecs and nested lists round trip" {
+    let f = Frame.new()
+        .with("i", .I64([1, 2, 3]))?
+        .with("s", .Str([.Some("a"), .None, .Some("c")]))?
+        .with("tags", list_column([.Some(["x", "y"]), .None, .Some([])]))?
+    for codec in ["uncompressed", "snappy", "gzip", "zstd"] {
+        let pq = read_parquet(f.to_parquet_codec(codec)?)?
+        assert pq.column("i")? == Column.I64([1, 2, 3])
+        assert pq.column("s")? == Column.Str([.Some("a"), .None, .Some("c")])
+        let .List(tags) = pq.column("tags")? else { return }
+        assert tags[0] == .Some(["x", "y"]) && tags[1].is_none() && tags[2] == .Some([])
+    }
+}
+
+test "excel dates sheets and nested json" {
+    let t = timestamp(2024, 1, 15, 0, 0, 0) ?? 0
+    let f = Frame.new().with("when", Column.Time([t, NAT]))?.with("n", .I64([1, 2]))?
+    let xl = f.to_excel()
+    assert excel_sheet_names(xl)? == ["Sheet1"]
+    let back = read_excel_sheet(xl, "Sheet1")?
+    assert back.column("when")? == Column.Time([t, NAT])
+    assert back.column("n")? == Column.I64([1, 2])
+    assert excel_serial_to_time(time_to_excel_serial(t)) == t
+    let nested = read_json_nested("[{\"a\":1,\"tags\":[\"x\",{\"k\":2}]},{\"a\":2,\"tags\":null}]")?
+    assert nested.column("tags")?.dtype() == "list"
+    let js = nested.to_json()
+    assert js.contains("[\"x\",{\"k\":2}]") || js.contains("[\"x\", {\"k\":2}]")
+    let rec = read_json_nested("[{\"id\":1,\"info\":{\"city\":\"Oslo\",\"n\":3}}]")?
+    let flat = rec.json_normalize()?
+    assert flat.column("info.city")? == text(["Oslo"])
+}
+
 test "hash merge and unique ints keep pandas row order" {
     let left = Frame.new().with("k", text(["a", "b", "c"]))?.with("v", .I64([1, 2, 3]))?
     let right = Frame.new().with("k", text(["b", "a", "b"]))?.with("v", .I64([10, 20, 30]))?

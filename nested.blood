@@ -120,7 +120,7 @@ priv fn nested_column(v: [std.json.Value]) -> Column fails { Error } {
 }
 
 priv fn value_text(v: std.json.Value) -> str {
-    if v.is_null() { return "" }
+    if v.is_null() { return "null" }
     if v.as_str() is .Some(s) { return s }
     v.encode()
 }
@@ -136,3 +136,27 @@ priv fn object_pairs(x: std.json.Value) -> Vec<(str, str)> fails { Error } {
     }
     move out
 }
+
+/// Flattens struct columns into ordinary columns named `column.field`. Nested values stay JSON text.
+pub fn Frame.json_normalize(f: Frame) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        if f.cols[i] is .Map(cells) {
+            let keys: Vec<str> = []
+            for cell in cells {
+                if cell is .Some(pairs) {
+                    for p in pairs { if !has_name(keys, p.0) { keys.push(p.0.clone()) } }
+                }
+            }
+            for key in keys {
+                let col = f.cols[i].map_get(key)?
+                append(mut out, "${f.names[i]}.$key", col)?
+            }
+        } else {
+            append(mut out, f.names[i].clone(), f.cols[i].clone())?
+        }
+    }
+    out.rows = f.rows
+    move out
+}
+priv fn has_name(names: [str], want: str) -> bool { for n in names { if n == want { return true } }; false }

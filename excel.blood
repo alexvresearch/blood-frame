@@ -1,7 +1,7 @@
 /// Excel `.xlsx` reading and writing. Files are ZIP archives of Office Open XML parts.
 namespace df
 
-/// Writes a one-sheet `.xlsx` workbook.
+/// Writes a one-sheet `.xlsx` workbook. Times are Excel date serials.
 pub fn Frame.to_excel(f: Frame) -> Vec<u8> {
     let sheet = sheet_xml(f)
     let files: Vec<(str, Vec<u8>)> = [
@@ -9,25 +9,54 @@ pub fn Frame.to_excel(f: Frame) -> Vec<u8> {
         ("_rels/.rels", utf8(rels_root())),
         ("xl/workbook.xml", utf8(workbook_xml())),
         ("xl/_rels/workbook.xml.rels", utf8(workbook_rels())),
+        ("xl/styles.xml", utf8(styles_xml())),
         ("xl/worksheets/sheet1.xml", utf8(sheet)),
     ]
     zip_store(files)
 }
 
 /// Reads the first worksheet of an `.xlsx` file.
-pub fn read_excel(data: [u8]) -> Frame fails { Error } {
+pub fn read_excel(data: [u8]) -> Frame fails { Error } { read_excel_sheet(data, "")? }
+
+/// Worksheet names in workbook order.
+pub fn excel_sheet_names(data: [u8]) -> Vec<str> fails { Error } {
     let files = zip_read(data)?
-    let .Some(sheet) = zip_find(files, "xl/worksheets/sheet1.xml") else { fail Error.BadArgument { name: "excel" } }
-    let xml = try { std.text.from_utf8_slice(sheet)? } catch { std.Malformed { .. } => fail Error.BadText { line: 0 } }
-    let shared = if zip_find(files, "xl/sharedStrings.xml") is .Some(raw) {
-        parse_shared(try { std.text.from_utf8_slice(raw)? } catch { std.Malformed { .. } => fail Error.BadText { line: 0 } })
+    workbook_sheets(files)?
+}
+
+/// Reads one worksheet by name. An empty name reads the first sheet.
+pub fn read_excel_sheet(data: [u8], sheet: str) -> Frame fails { Error } {
+    let files = zip_read(data)?
+    let names = workbook_sheets(files)?
+    let want = if sheet.is_empty() { if names.is_empty() { "Sheet1" } else { names[0].clone() } } else { sheet.clone() }
+    let path = sheet_path(files, want)?
+    let .Some(raw) = zip_find(files, path) else { fail Error.BadArgument { name: "excel" } }
+    let xml = try { std.text.from_utf8_slice(raw)? } catch { std.Malformed { .. } => fail Error.BadText { line: 0 } }
+    let shared = if zip_find(files, "xl/sharedStrings.xml") is .Some(ss) {
+        parse_shared(try { std.text.from_utf8_slice(ss)? } catch { std.Malformed { .. } => fail Error.BadText { line: 0 } })
     } else { [] }
-    sheet_to_frame(xml, shared)?
+    let styles = if zip_find(files, "xl/styles.xml") is .Some(st) {
+        parse_date_styles(try { std.text.from_utf8_slice(st)? } catch { std.Malformed { .. } => "" })
+    } else { [] }
+    let date1904 = workbook_date1904(files)
+    sheet_to_frame(xml, shared, styles, date1904)?
+}
+
+/// Excel serial day to microseconds since 1970. The 1900 system uses the 1899-12-30 origin.
+pub fn excel_serial_to_time(serial: f64, date1904: bool = false) -> i64 {
+    let origin = if date1904 { days_from(1904, 1, 1) } else { days_from(1899, 12, 30) }
+    origin * DAY + (serial * 86400.0 * 1000000.0).to_i64()
+}
+
+/// Microseconds since 1970 to an Excel serial day.
+pub fn time_to_excel_serial(t: i64, date1904: bool = false) -> f64 {
+    let origin = if date1904 { days_from(1904, 1, 1) } else { days_from(1899, 12, 30) }
+    (t - origin * DAY).to_f64() / (86400.0 * 1000000.0)
 }
 
 priv fn utf8(s: str) -> Vec<u8> { let b: [u8] = s; [x for x in b] }
 priv fn content_types() -> str {
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>"
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>"
 }
 priv fn rels_root() -> str {
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
@@ -36,7 +65,10 @@ priv fn workbook_xml() -> str {
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
 }
 priv fn workbook_rels() -> str {
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>"
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>"
+}
+priv fn styles_xml() -> str {
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"1\"><fill><patternFill patternType=\"none\"/></fill></fills><borders count=\"1\"><border/></borders><cellStyleXfs count=\"1\"><xf/></cellStyleXfs><cellXfs count=\"2\"><xf numFmtId=\"0\"/><xf numFmtId=\"22\" applyNumberFormat=\"1\"/></cellXfs></styleSheet>"
 }
 
 priv fn sheet_xml(f: Frame) -> str {
@@ -49,6 +81,14 @@ priv fn sheet_xml(f: Frame) -> str {
         out.push("<row r=\"$excel_row\">")
         for c in 0..f.cols.len() {
             if missing_at(f.cols[c], r) { continue }
+            if f.cols[c] is .Time(v) {
+                put_date_cell(mut out, excel_row, c, time_to_excel_serial(v[r]))
+                continue
+            }
+            if f.cols[c] is .Tz(z) {
+                put_date_cell(mut out, excel_row, c, time_to_excel_serial(z.utc[r] + zone_offset_us(z.zone, z.utc[r])))
+                continue
+            }
             let numeric = f.cols[c] is .F64(_) || f.cols[c] is .I64(_) || f.cols[c] is .Bool(_)
             put_cell(mut out, excel_row, c, if f.cols[c] is .Bool(v) { if v[r] { "1" } else { "0" } } else { text_at(f.cols[c], r) }, !numeric)
         }
@@ -61,6 +101,10 @@ priv fn put_cell(mut out: str, row: u64, col: u64, value: str, text: bool) {
     let ref_ = "${col_letter(col)}$row"
     if text { out.push("<c r=\"$ref_\" t=\"inlineStr\"><is><t>${xml_esc(value)}</t></is></c>") }
     else { out.push("<c r=\"$ref_\"><v>${xml_esc(value)}</v></c>") }
+}
+priv fn put_date_cell(mut out: str, row: u64, col: u64, serial: f64) {
+    let ref_ = "${col_letter(col)}$row"
+    out.push("<c r=\"$ref_\" s=\"1\"><v>$serial</v></c>")
 }
 priv fn col_letter(i: u64) -> str {
     let n = i
@@ -80,25 +124,37 @@ priv fn xml_esc(s: str) -> str {
     s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 }
 
-priv fn sheet_to_frame(xml: str, shared: [str]) -> Frame fails { Error } {
+priv fn sheet_to_frame(xml: str, shared: [str], styles: [bool], date1904: bool) -> Frame fails { Error } {
     let rows = xml_rows(xml)
     if rows.is_empty() { return Frame.new() }
-    let header = row_cells(rows[0], shared)
+    let header = row_cells(rows[0], shared, styles, date1904)
     let width = header_width(header)
     let names: Vec<str> = ["" for _ in 0..width]
     for cell in header { if cell.0 < width { names[cell.0] = cell.1.clone() } }
     let cols: Vec<Vec<str>> = [[] for _ in 0..width]
+    let dates: Vec<bool> = [false for _ in 0..width]
     for r in 1..rows.len() {
         let vals: Vec<str> = ["" for _ in 0..width]
-        for cell in row_cells(rows[r], shared) { if cell.0 < width { vals[cell.0] = cell.1.clone() } }
+        for cell in row_cells_dated(rows[r], shared, styles, date1904) {
+            if cell.0 < width { vals[cell.0] = cell.1.clone(); if cell.2 { dates[cell.0] = true } }
+        }
         for i in 0..width { cols[i].push(vals[i].clone()) }
     }
     let out = Frame.new()
     for i in 0..width {
         let name = if names[i].is_empty() { "Unnamed: $i" } else { names[i].clone() }
-        append(mut out, name, parse_column(cols[i], false))?
+        append(mut out, name, if dates[i] { date_column(cols[i], date1904) } else { parse_column(cols[i], false) })?
     }
     move out
+}
+priv fn date_column(cells: [str], date1904: bool) -> Column {
+    let out: Vec<i64> = []
+    for s in cells {
+        if s.is_empty() { out.push(NAT); continue }
+        let n = std.num.parse_f64(s.trim()) ?? std.f64.NAN
+        if n != n { out.push(NAT) } else { out.push(excel_serial_to_time(n, date1904)) }
+    }
+    Column.Time(move out)
 }
 priv fn header_width(cells: [(u64, str)]) -> u64 {
     let w: u64 = 0
@@ -118,18 +174,30 @@ priv fn xml_rows(xml: str) -> Vec<str> {
     }
     move out
 }
-priv fn row_cells(row: str, shared: [str]) -> Vec<(u64, str)> {
-    let out: Vec<(u64, str)> = []
+priv fn row_cells(row: str, shared: [str], styles: [bool], date1904: bool) -> Vec<(u64, str)> {
+    [(c.0, c.1.clone()) for c in row_cells_dated(row, shared, styles, date1904)]
+}
+priv fn row_cells_dated(row: str, shared: [str], styles: [bool], date1904: bool) -> Vec<(u64, str, bool)> {
+    let out: Vec<(u64, str, bool)> = []
     let at: u64 = 0
     loop {
         let .Some(a) = find_tag(row[at..], "<c") else { break }
         let start = at + a
         let .Some(end) = cell_end(row[start..]) else { break }
         let cell = row[start..start + end].clone()
-        out.push((col_of_ref(cell_ref(cell)), cell_value(cell, shared)))
+        let dated = cell_is_date(cell, styles)
+        out.push((col_of_ref(cell_ref(cell)), cell_value(cell, shared), dated))
+        let _ = date1904
         at = start + end
     }
     move out
+}
+priv fn cell_is_date(cell: str, styles: [bool]) -> bool {
+    let .Some(a) = find_tag(cell, "s=\"") else { return false }
+    let rest = cell[a + 3..]
+    let .Some(b) = find_tag(rest, "\"") else { return false }
+    let i = std.num.parse_u64(rest[0..b]) ?? 0
+    i < styles.len() && styles[i]
 }
 priv fn cell_end(after: str) -> Option<u64> {
     if find_tag(after, "</c>") is .Some(e) { return .Some(e + 4) }
@@ -413,3 +481,123 @@ priv fn put32(mut out: Vec<u8>, x: u64) { put16(mut out, x); put16(mut out, x >>
 priv fn get16(b: [u8], at: u64) -> u64 { b[at].to_u64() | (b[at + 1].to_u64() << 8) }
 priv fn get32(b: [u8], at: u64) -> u64 { get16(b, at) | (get16(b, at + 2) << 16) }
 priv fn low8(x: u64) -> u8 { (x & 255).to_u8() }
+
+priv fn workbook_sheets(files: [(str, Vec<u8>)]) -> Vec<str> fails { Error } {
+    let .Some(raw) = zip_find(files, "xl/workbook.xml") else { return ["Sheet1"] }
+    let xml = try { std.text.from_utf8_slice(raw)? } catch { std.Malformed { .. } => fail Error.BadText { line: 0 } }
+    let out: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        let .Some(a) = find_tag(xml[at..], "<sheet ") else { break }
+        let start = at + a
+        let rest = xml[start..]
+        let .Some(n) = find_tag(rest, "name=\"") else { break }
+        let after = rest[n + 6..]
+        let .Some(e) = find_tag(after, "\"") else { break }
+        out.push(xml_unesc(after[0..e].clone()))
+        at = start + n + 6 + e
+    }
+    if out.is_empty() { ["Sheet1"] } else { move out }
+}
+priv fn sheet_path(files: [(str, Vec<u8>)], name: str) -> str fails { Error } {
+    let names = workbook_sheets(files)?
+    let idx: u64 = 0
+    let found = false
+    for i in 0..names.len() { if names[i] == name { idx = i; found = true; break } }
+    if !found { fail Error.BadArgument { name: "sheet" } }
+    let .Some(wb) = zip_find(files, "xl/workbook.xml") else { return "xl/worksheets/sheet1.xml" }
+    let xml = try { std.text.from_utf8_slice(wb)? } catch { std.Malformed { .. } => fail Error.BadText { line: 0 } }
+    let rid = sheet_rid(xml, idx)
+    let .Some(rels) = zip_find(files, "xl/_rels/workbook.xml.rels") else { return "xl/worksheets/sheet${idx + 1}.xml" }
+    let rels_xml = try { std.text.from_utf8_slice(rels)? } catch { std.Malformed { .. } => fail Error.BadText { line: 0 } }
+    let target = rel_target(rels_xml, rid)
+    if target.starts_with("/") { target[1..].clone() }
+    else if target.starts_with("xl/") { target }
+    else { "xl/$target" }
+}
+priv fn sheet_rid(xml: str, idx: u64) -> str {
+    let at: u64 = 0
+    let seen: u64 = 0
+    loop {
+        let .Some(a) = find_tag(xml[at..], "<sheet ") else { return "rId1" }
+        let start = at + a
+        let rest = xml[start..]
+        if seen == idx {
+            if find_tag(rest, "r:id=\"") is .Some(n) {
+                let after = rest[n + 6..]
+                if find_tag(after, "\"") is .Some(e) { return after[0..e].clone() }
+            }
+            return "rId1"
+        }
+        seen = seen + 1
+        at = start + 6
+    }
+}
+priv fn rel_target(xml: str, rid: str) -> str {
+    let at: u64 = 0
+    loop {
+        let .Some(a) = find_tag(xml[at..], "<Relationship ") else { return "worksheets/sheet1.xml" }
+        let start = at + a
+        let rest = xml[start..]
+        let block_end = find_tag(rest, ">") ?? rest.len()
+        let block = rest[0..block_end].clone()
+        if block.contains("Id=\"$rid\"") {
+            if find_tag(block, "Target=\"") is .Some(n) {
+                let after = block[n + 8..]
+                if find_tag(after, "\"") is .Some(e) { return after[0..e].clone() }
+            }
+        }
+        at = start + 13
+    }
+}
+priv fn workbook_date1904(files: [(str, Vec<u8>)]) -> bool {
+    let .Some(raw) = zip_find(files, "xl/workbook.xml") else { return false }
+    let xml = try { std.text.from_utf8_slice(raw)? } catch { std.Malformed { .. } => "" }
+    xml.contains("date1904=\"1\"") || xml.contains("date1904=\"true\"")
+}
+priv fn parse_date_styles(xml: str) -> Vec<bool> {
+    let custom: Map<u64, bool> = Map.new()
+    let at: u64 = 0
+    loop {
+        let .Some(a) = find_tag(xml[at..], "<numFmt ") else { break }
+        let start = at + a
+        let rest = xml[start..].clone()
+        let id = attr_u64(rest, "numFmtId=\"")
+        let code = attr_str(rest, "formatCode=\"")
+        custom.insert(id, format_is_date(code))
+        at = start + 8
+    }
+    let out: Vec<bool> = []
+    let .Some(xf_at) = find_tag(xml, "<cellXfs") else { return [false, true] }
+    let body = xml[xf_at..]
+    let p: u64 = 0
+    loop {
+        let .Some(a) = find_tag(body[p..], "<xf") else { break }
+        let start = p + a
+        if start + 3 < body.len() && body.byte(start + 3) == 115 { p = start + 3; continue }
+        let rest = body[start..]
+        let id = attr_u64(rest, "numFmtId=\"")
+        out.push(builtin_date(id) || (custom.lookup(id) ?? false))
+        p = start + 3
+    }
+    if out.is_empty() { [false] } else { move out }
+}
+priv fn attr_u64(s: str, key: str) -> u64 {
+    let .Some(a) = find_tag(s, key) else { return 0 }
+    let rest = s[a + key.len()..]
+    let .Some(b) = find_tag(rest, "\"") else { return 0 }
+    std.num.parse_u64(rest[0..b]) ?? 0
+}
+priv fn attr_str(s: str, key: str) -> str {
+    let .Some(a) = find_tag(s, key) else { return "" }
+    let rest = s[a + key.len()..]
+    let .Some(b) = find_tag(rest, "\"") else { return "" }
+    xml_unesc(rest[0..b].clone())
+}
+priv fn builtin_date(id: u64) -> bool {
+    (id >= 14 && id <= 22) || (id >= 45 && id <= 47) || id == 27 || id == 30 || id == 36 || id == 50 || id == 57
+}
+priv fn format_is_date(code: str) -> bool {
+    let c = lower(code)
+    (c.contains("yy") || c.contains("dd") || c.contains("mm") || c.contains("h") || c.contains("ss")) && !c.contains("0.0")
+}

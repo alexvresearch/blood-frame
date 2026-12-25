@@ -6,6 +6,24 @@ namespace df
 @derive(Copy, std.Eq, std.Show)
 pub enum Orient { Records, Lines, Columns, Split, Values }
 
+priv fn json_list(cell: Option<Vec<str>>) -> str {
+    let .Some(items) = cell else { return "null" }
+    let parts: Vec<str> = [json_atom(x) for x in items]
+    "[${std.text.join(parts, ",")}]"
+}
+priv fn json_map(cell: Option<Vec<(str, str)>>) -> str {
+    let .Some(pairs) = cell else { return "null" }
+    let parts: Vec<str> = ["${quoted(p.0)}:${json_atom(p.1)}" for p in pairs]
+    "{${std.text.join(parts, ",")}}"
+}
+priv fn json_atom(s: str) -> str {
+    let t = s.trim()
+    if t == "null" || t == "true" || t == "false" { return t.clone() }
+    if t.starts_with("[") || t.starts_with("{") || t.starts_with("\"") { return t.clone() }
+    if try { std.num.parse_f64(t)?; true } catch { _ => false } && !t.is_empty() { return t.clone() }
+    quoted(s)
+}
+
 priv fn quoted(s: str) -> str {
     let out = "\""
     for c in scalars(s) {
@@ -28,7 +46,8 @@ priv fn json_at(c: Column, i: u64) -> str {
         .Time(v) => "\"${time_text(v[i], 3, false).replace(" ", "T")}\"",
         .Tz(z) => "\"${tz_text(z.utc[i], z.zone).replace(" ", "T")}\"",
         .Str(_) | .Cat(_) => quoted(text_at(c, i)),
-        .List(_) | .Map(_) => quoted(text_at(c, i)),
+        .List(v) => json_list(v[i].clone()),
+        .Map(v) => json_map(v[i].clone()),
         .I64(_) => text_at(c, i),
     }
 }

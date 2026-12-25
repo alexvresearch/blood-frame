@@ -1,0 +1,102 @@
+/// Snappy compression used by Parquet. The writer emits literals and copies; the reader
+/// accepts the full format.
+namespace df
+
+priv fn snappy_decompress(src: [u8]) -> Vec<u8> fails { Error } {
+    let (want, at0) = snappy_varint(src, 0)?
+    let out: Vec<u8> = Vec.with_capacity<u8>(want)
+    let at = at0
+    while at < src.len() {
+        let tag = src[at]
+        at = at + 1
+        let kind = tag & 3
+        if kind == 0 {
+            let (n, next) = snappy_literal_len(src, at, tag)?
+            at = next
+            if at + n > src.len() { fail Error.BadArgument { name: "snappy" } }
+            for i in 0..n { out.push(src[at + i]) }
+            at = at + n
+        } else {
+            let (n, offset, next) = snappy_copy(src, at, tag)?
+            at = next
+            if offset == 0 || offset > out.len() { fail Error.BadArgument { name: "snappy" } }
+            for _ in 0..n { out.push(out[out.len() - offset]) }
+        }
+        if out.len() > want { fail Error.BadArgument { name: "snappy" } }
+    }
+    if out.len() != want { fail Error.BadArgument { name: "snappy" } }
+    move out
+}
+
+priv fn snappy_compress(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    snappy_put_varint(mut out, src.len())
+    let i: u64 = 0
+    while i < src.len() {
+        let n = std.num.min(src.len() - i, 65536)
+        snappy_put_literal(mut out, src[i..i + n])
+        i = i + n
+    }
+    move out
+}
+
+priv fn snappy_put_literal(mut out: Vec<u8>, lit: [u8]) {
+    let n = lit.len()
+    if n == 0 { return }
+    let len = n - 1
+    if len < 60 { out.push((len << 2).to_u8()) }
+    else if len < 256 { out.push(60 << 2); out.push(len.to_u8()) }
+    else if len < 65536 { out.push(61 << 2); out.push((len & 255).to_u8()); out.push((len >> 8).to_u8()) }
+    else { out.push(62 << 2); out.push((len & 255).to_u8()); out.push(((len >> 8) & 255).to_u8()); out.push(((len >> 16) & 255).to_u8()) }
+    for b in lit { out.push(b) }
+}
+
+priv fn snappy_literal_len(src: [u8], at: u64, tag: u8) -> (u64, u64) fails { Error } {
+    let code = (tag >> 2).to_u64()
+    if code < 60 { return (code + 1, at) }
+    let extra = code - 59
+    if at + extra > src.len() { fail Error.BadArgument { name: "snappy" } }
+    let n: u64 = 0
+    for i in 0..extra { n = n | (src[at + i].to_u64() << (8 * i)) }
+    (n + 1, at + extra)
+}
+
+priv fn snappy_copy(src: [u8], at: u64, tag: u8) -> (u64, u64, u64) fails { Error } {
+    let kind = tag & 3
+    if kind == 1 {
+        if at >= src.len() { fail Error.BadArgument { name: "snappy" } }
+        let n = ((tag >> 2) & 7).to_u64() + 4
+        let offset = ((tag >> 5).to_u64() << 8) | src[at].to_u64()
+        return (n, offset, at + 1)
+    }
+    if kind == 2 {
+        if at + 2 > src.len() { fail Error.BadArgument { name: "snappy" } }
+        let n = (tag >> 2).to_u64() + 1
+        let offset = src[at].to_u64() | (src[at + 1].to_u64() << 8)
+        return (n, offset, at + 2)
+    }
+    if at + 4 > src.len() { fail Error.BadArgument { name: "snappy" } }
+    let n = (tag >> 2).to_u64() + 1
+    let offset = src[at].to_u64() | (src[at + 1].to_u64() << 8) | (src[at + 2].to_u64() << 16) | (src[at + 3].to_u64() << 24)
+    (n, offset, at + 4)
+}
+
+priv fn snappy_varint(src: [u8], at: u64) -> (u64, u64) fails { Error } {
+    let n: u64 = 0
+    let shift: u64 = 0
+    let i = at
+    loop {
+        if i >= src.len() { fail Error.BadArgument { name: "snappy" } }
+        let b = src[i]
+        i = i + 1
+        n = n | ((b.to_u64() & 127) << shift)
+        if b < 128 { return (n, i) }
+        shift = shift + 7
+        if shift > 63 { fail Error.BadArgument { name: "snappy" } }
+    }
+}
+priv fn snappy_put_varint(mut out: Vec<u8>, x: u64) {
+    let v = x
+    while v >= 128 { out.push(((v & 127) | 128).to_u8()); v = v >> 7 }
+    out.push(v.to_u8())
+}

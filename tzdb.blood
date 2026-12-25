@@ -1,0 +1,986 @@
+/// POSIX TZ rules taken from the installed IANA time zone database.
+namespace df
+
+priv fn posix_rule(zone: str) -> str {
+    if zone == "Africa/Abidjan" { return "GMT0" }
+    if zone == "Africa/Accra" { return "GMT0" }
+    if zone == "Africa/Addis_Ababa" { return "EAT-3" }
+    if zone == "Africa/Algiers" { return "CET-1" }
+    if zone == "Africa/Asmara" { return "EAT-3" }
+    if zone == "Africa/Bamako" { return "GMT0" }
+    if zone == "Africa/Bangui" { return "WAT-1" }
+    if zone == "Africa/Banjul" { return "GMT0" }
+    if zone == "Africa/Bissau" { return "GMT0" }
+    if zone == "Africa/Blantyre" { return "CAT-2" }
+    if zone == "Africa/Brazzaville" { return "WAT-1" }
+    if zone == "Africa/Bujumbura" { return "CAT-2" }
+    if zone == "Africa/Cairo" { return "EET-2EEST,M4.5.5/0,M10.5.4/24" }
+    if zone == "Africa/Casablanca" { return "<+01>-1" }
+    if zone == "Africa/Ceuta" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Africa/Conakry" { return "GMT0" }
+    if zone == "Africa/Dakar" { return "GMT0" }
+    if zone == "Africa/Dar_es_Salaam" { return "EAT-3" }
+    if zone == "Africa/Djibouti" { return "EAT-3" }
+    if zone == "Africa/Douala" { return "WAT-1" }
+    if zone == "Africa/El_Aaiun" { return "<+01>-1" }
+    if zone == "Africa/Freetown" { return "GMT0" }
+    if zone == "Africa/Gaborone" { return "CAT-2" }
+    if zone == "Africa/Harare" { return "CAT-2" }
+    if zone == "Africa/Johannesburg" { return "SAST-2" }
+    if zone == "Africa/Juba" { return "CAT-2" }
+    if zone == "Africa/Kampala" { return "EAT-3" }
+    if zone == "Africa/Khartoum" { return "CAT-2" }
+    if zone == "Africa/Kigali" { return "CAT-2" }
+    if zone == "Africa/Kinshasa" { return "WAT-1" }
+    if zone == "Africa/Lagos" { return "WAT-1" }
+    if zone == "Africa/Libreville" { return "WAT-1" }
+    if zone == "Africa/Lome" { return "GMT0" }
+    if zone == "Africa/Luanda" { return "WAT-1" }
+    if zone == "Africa/Lubumbashi" { return "CAT-2" }
+    if zone == "Africa/Lusaka" { return "CAT-2" }
+    if zone == "Africa/Malabo" { return "WAT-1" }
+    if zone == "Africa/Maputo" { return "CAT-2" }
+    if zone == "Africa/Maseru" { return "SAST-2" }
+    if zone == "Africa/Mbabane" { return "SAST-2" }
+    if zone == "Africa/Mogadishu" { return "EAT-3" }
+    if zone == "Africa/Monrovia" { return "GMT0" }
+    if zone == "Africa/Nairobi" { return "EAT-3" }
+    if zone == "Africa/Ndjamena" { return "WAT-1" }
+    if zone == "Africa/Niamey" { return "WAT-1" }
+    if zone == "Africa/Nouakchott" { return "GMT0" }
+    if zone == "Africa/Ouagadougou" { return "GMT0" }
+    if zone == "Africa/Porto-Novo" { return "WAT-1" }
+    if zone == "Africa/Sao_Tome" { return "GMT0" }
+    if zone == "Africa/Timbuktu" { return "GMT0" }
+    if zone == "Africa/Tripoli" { return "EET-2" }
+    if zone == "Africa/Tunis" { return "CET-1" }
+    if zone == "Africa/Windhoek" { return "CAT-2" }
+    if zone == "America/Adak" { return "HST10HDT,M3.2.0,M11.1.0" }
+    if zone == "America/Anchorage" { return "AKST9AKDT,M3.2.0,M11.1.0" }
+    if zone == "America/Anguilla" { return "AST4" }
+    if zone == "America/Antigua" { return "AST4" }
+    if zone == "America/Araguaina" { return "<-03>3" }
+    if zone == "America/Argentina/Buenos_Aires" { return "<-03>3" }
+    if zone == "America/Argentina/Catamarca" { return "<-03>3" }
+    if zone == "America/Argentina/Cordoba" { return "<-03>3" }
+    if zone == "America/Argentina/Jujuy" { return "<-03>3" }
+    if zone == "America/Argentina/La_Rioja" { return "<-03>3" }
+    if zone == "America/Argentina/Mendoza" { return "<-03>3" }
+    if zone == "America/Argentina/Rio_Gallegos" { return "<-03>3" }
+    if zone == "America/Argentina/Salta" { return "<-03>3" }
+    if zone == "America/Argentina/San_Juan" { return "<-03>3" }
+    if zone == "America/Argentina/San_Luis" { return "<-03>3" }
+    if zone == "America/Argentina/Tucuman" { return "<-03>3" }
+    if zone == "America/Argentina/Ushuaia" { return "<-03>3" }
+    if zone == "America/Aruba" { return "AST4" }
+    if zone == "America/Asuncion" { return "<-03>3" }
+    if zone == "America/Atikokan" { return "EST5" }
+    if zone == "America/Atka" { return "HST10HDT,M3.2.0,M11.1.0" }
+    if zone == "America/Bahia" { return "<-03>3" }
+    if zone == "America/Bahia_Banderas" { return "CST6" }
+    if zone == "America/Barbados" { return "AST4" }
+    if zone == "America/Belem" { return "<-03>3" }
+    if zone == "America/Belize" { return "CST6" }
+    if zone == "America/Blanc-Sablon" { return "AST4" }
+    if zone == "America/Boa_Vista" { return "<-04>4" }
+    if zone == "America/Bogota" { return "<-05>5" }
+    if zone == "America/Boise" { return "MST7MDT,M3.2.0,M11.1.0" }
+    if zone == "America/Cambridge_Bay" { return "MST7MDT,M3.2.0,M11.1.0" }
+    if zone == "America/Campo_Grande" { return "<-04>4" }
+    if zone == "America/Cancun" { return "EST5" }
+    if zone == "America/Caracas" { return "<-04>4" }
+    if zone == "America/Cayenne" { return "<-03>3" }
+    if zone == "America/Cayman" { return "EST5" }
+    if zone == "America/Chicago" { return "CST6CDT,M3.2.0,M11.1.0" }
+    if zone == "America/Chihuahua" { return "CST6" }
+    if zone == "America/Ciudad_Juarez" { return "MST7MDT,M3.2.0,M11.1.0" }
+    if zone == "America/Coral_Harbour" { return "EST5" }
+    if zone == "America/Costa_Rica" { return "CST6" }
+    if zone == "America/Coyhaique" { return "<-03>3" }
+    if zone == "America/Creston" { return "MST7" }
+    if zone == "America/Cuiaba" { return "<-04>4" }
+    if zone == "America/Curacao" { return "AST4" }
+    if zone == "America/Danmarkshavn" { return "GMT0" }
+    if zone == "America/Dawson" { return "MST7" }
+    if zone == "America/Dawson_Creek" { return "MST7" }
+    if zone == "America/Denver" { return "MST7MDT,M3.2.0,M11.1.0" }
+    if zone == "America/Detroit" { return "EST5EDT,M3.2.0,M11.1.0" }
+    if zone == "America/Dominica" { return "AST4" }
+    if zone == "America/Edmonton" { return "MST7MDT,M3.2.0,M11.1.0" }
+    if zone == "America/Eirunepe" { return "<-05>5" }
+    if zone == "America/El_Salvador" { return "CST6" }
+    if zone == "America/Ensenada" { return "PST8PDT,M3.2.0,M11.1.0" }
+    if zone == "America/Fort_Nelson" { return "MST7" }
+    if zone == "America/Fortaleza" { return "<-03>3" }
+    if zone == "America/Glace_Bay" { return "AST4ADT,M3.2.0,M11.1.0" }
+    if zone == "America/Goose_Bay" { return "AST4ADT,M3.2.0,M11.1.0" }
+    if zone == "America/Grand_Turk" { return "EST5EDT,M3.2.0,M11.1.0" }
+    if zone == "America/Grenada" { return "AST4" }
+    if zone == "America/Guadeloupe" { return "AST4" }
+    if zone == "America/Guatemala" { return "CST6" }
+    if zone == "America/Guayaquil" { return "<-05>5" }
+    if zone == "America/Guyana" { return "<-04>4" }
+    if zone == "America/Halifax" { return "AST4ADT,M3.2.0,M11.1.0" }
+    if zone == "America/Havana" { return "CST5CDT,M3.2.0/0,M11.1.0/1" }
+    if zone == "America/Hermosillo" { return "MST7" }
+    if zone == "America/Indiana/Indianapolis" { return "EST5EDT,M3.2.0,M11.1.0" }
+    if zone == "America/Indiana/Knox" { return "CST6CDT,M3.2.0,M11.1.0" }
+    if zone == "America/Indiana/Marengo" { return "EST5EDT,M3.2.0,M11.1.0" }
+    if zone == "America/Indiana/Petersburg" { return "EST5EDT,M3.2.0,M11.1.0" }
+    if zone == "America/Indiana/Tell_City" { return "CST6CDT,M3.2.0,M11.1.0" }
+    if zone == "America/Indiana/Vevay" { return "EST5EDT,M3.2.0,M11.1.0" }
+    if zone == "America/Indiana/Vincennes" { return "EST5EDT,M3.2.0,M11.1.0" }
+    if zone == "America/Indiana/Winamac" { return "EST5EDT,M3.2.0,M11.1.0" }
+    if zone == "America/Inuvik" { return "MST7MDT,M3.2.0,M11.1.0" }
+    if zone == "America/Iqaluit" { return "EST5EDT,M3.2.0,M11.1.0" }
+    if zone == "America/Jamaica" { return "EST5" }
+    if zone == "America/Juneau" { return "AKST9AKDT,M3.2.0,M11.1.0" }
+    if zone == "America/Kentucky/Louisville" { return "EST5EDT,M3.2.0,M11.1.0" }
+    if zone == "America/Kentucky/Monticello" { return "EST5EDT,M3.2.0,M11.1.0" }
+    if zone == "America/Kralendijk" { return "AST4" }
+    if zone == "America/La_Paz" { return "<-04>4" }
+    if zone == "America/Lima" { return "<-05>5" }
+    if zone == "America/Los_Angeles" { return "PST8PDT,M3.2.0,M11.1.0" }
+    if zone == "America/Lower_Princes" { return "AST4" }
+    if zone == "America/Maceio" { return "<-03>3" }
+    if zone == "America/Managua" { return "CST6" }
+    if zone == "America/Manaus" { return "<-04>4" }
+    if zone == "America/Marigot" { return "AST4" }
+    if zone == "America/Martinique" { return "AST4" }
+    if zone == "America/Matamoros" { return "CST6CDT,M3.2.0,M11.1.0" }
+    if zone == "America/Mazatlan" { return "MST7" }
+    if zone == "America/Menominee" { return "CST6CDT,M3.2.0,M11.1.0" }
+    if zone == "America/Merida" { return "CST6" }
+    if zone == "America/Metlakatla" { return "AKST9AKDT,M3.2.0,M11.1.0" }
+    if zone == "America/Mexico_City" { return "CST6" }
+    if zone == "America/Miquelon" { return "<-03>3<-02>,M3.2.0,M11.1.0" }
+    if zone == "America/Moncton" { return "AST4ADT,M3.2.0,M11.1.0" }
+    if zone == "America/Monterrey" { return "CST6" }
+    if zone == "America/Montevideo" { return "<-03>3" }
+    if zone == "America/Montreal" { return "EST5EDT,M3.2.0,M11.1.0" }
+    if zone == "America/Montserrat" { return "AST4" }
+    if zone == "America/Nassau" { return "EST5EDT,M3.2.0,M11.1.0" }
+    if zone == "America/New_York" { return "EST5EDT,M3.2.0,M11.1.0" }
+    if zone == "America/Nipigon" { return "EST5EDT,M3.2.0,M11.1.0" }
+    if zone == "America/Nome" { return "AKST9AKDT,M3.2.0,M11.1.0" }
+    if zone == "America/Noronha" { return "<-02>2" }
+    if zone == "America/North_Dakota/Beulah" { return "CST6CDT,M3.2.0,M11.1.0" }
+    if zone == "America/North_Dakota/Center" { return "CST6CDT,M3.2.0,M11.1.0" }
+    if zone == "America/North_Dakota/New_Salem" { return "CST6CDT,M3.2.0,M11.1.0" }
+    if zone == "America/Nuuk" { return "<-02>2<-01>,M3.5.0/-1,M10.5.0/0" }
+    if zone == "America/Ojinaga" { return "CST6CDT,M3.2.0,M11.1.0" }
+    if zone == "America/Panama" { return "EST5" }
+    if zone == "America/Pangnirtung" { return "EST5EDT,M3.2.0,M11.1.0" }
+    if zone == "America/Paramaribo" { return "<-03>3" }
+    if zone == "America/Phoenix" { return "MST7" }
+    if zone == "America/Port-au-Prince" { return "EST5EDT,M3.2.0,M11.1.0" }
+    if zone == "America/Port_of_Spain" { return "AST4" }
+    if zone == "America/Porto_Acre" { return "<-05>5" }
+    if zone == "America/Porto_Velho" { return "<-04>4" }
+    if zone == "America/Puerto_Rico" { return "AST4" }
+    if zone == "America/Punta_Arenas" { return "<-03>3" }
+    if zone == "America/Rainy_River" { return "CST6CDT,M3.2.0,M11.1.0" }
+    if zone == "America/Rankin_Inlet" { return "CST6CDT,M3.2.0,M11.1.0" }
+    if zone == "America/Recife" { return "<-03>3" }
+    if zone == "America/Regina" { return "CST6" }
+    if zone == "America/Resolute" { return "CST6CDT,M3.2.0,M11.1.0" }
+    if zone == "America/Rio_Branco" { return "<-05>5" }
+    if zone == "America/Santa_Isabel" { return "PST8PDT,M3.2.0,M11.1.0" }
+    if zone == "America/Santarem" { return "<-03>3" }
+    if zone == "America/Santiago" { return "<-04>4<-03>,M9.1.6/24,M4.1.6/24" }
+    if zone == "America/Santo_Domingo" { return "AST4" }
+    if zone == "America/Sao_Paulo" { return "<-03>3" }
+    if zone == "America/Scoresbysund" { return "<-02>2<-01>,M3.5.0/-1,M10.5.0/0" }
+    if zone == "America/Shiprock" { return "MST7MDT,M3.2.0,M11.1.0" }
+    if zone == "America/Sitka" { return "AKST9AKDT,M3.2.0,M11.1.0" }
+    if zone == "America/St_Barthelemy" { return "AST4" }
+    if zone == "America/St_Johns" { return "NST3:30NDT,M3.2.0,M11.1.0" }
+    if zone == "America/St_Kitts" { return "AST4" }
+    if zone == "America/St_Lucia" { return "AST4" }
+    if zone == "America/St_Thomas" { return "AST4" }
+    if zone == "America/St_Vincent" { return "AST4" }
+    if zone == "America/Swift_Current" { return "CST6" }
+    if zone == "America/Tegucigalpa" { return "CST6" }
+    if zone == "America/Thule" { return "AST4ADT,M3.2.0,M11.1.0" }
+    if zone == "America/Thunder_Bay" { return "EST5EDT,M3.2.0,M11.1.0" }
+    if zone == "America/Tijuana" { return "PST8PDT,M3.2.0,M11.1.0" }
+    if zone == "America/Toronto" { return "EST5EDT,M3.2.0,M11.1.0" }
+    if zone == "America/Tortola" { return "AST4" }
+    if zone == "America/Vancouver" { return "MST7" }
+    if zone == "America/Virgin" { return "AST4" }
+    if zone == "America/Whitehorse" { return "MST7" }
+    if zone == "America/Winnipeg" { return "CST6CDT,M3.2.0,M11.1.0" }
+    if zone == "America/Yakutat" { return "AKST9AKDT,M3.2.0,M11.1.0" }
+    if zone == "America/Yellowknife" { return "MST7MDT,M3.2.0,M11.1.0" }
+    if zone == "Antarctica/Casey" { return "<+08>-8" }
+    if zone == "Antarctica/Davis" { return "<+07>-7" }
+    if zone == "Antarctica/DumontDUrville" { return "<+10>-10" }
+    if zone == "Antarctica/Macquarie" { return "AEST-10AEDT,M10.1.0,M4.1.0/3" }
+    if zone == "Antarctica/Mawson" { return "<+05>-5" }
+    if zone == "Antarctica/McMurdo" { return "NZST-12NZDT,M9.5.0,M4.1.0/3" }
+    if zone == "Antarctica/Palmer" { return "<-03>3" }
+    if zone == "Antarctica/Rothera" { return "<-03>3" }
+    if zone == "Antarctica/Syowa" { return "<+03>-3" }
+    if zone == "Antarctica/Troll" { return "<+00>0<+02>-2,M3.5.0/1,M10.5.0/3" }
+    if zone == "Antarctica/Vostok" { return "<+05>-5" }
+    if zone == "Arctic/Longyearbyen" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Asia/Aden" { return "<+03>-3" }
+    if zone == "Asia/Almaty" { return "<+05>-5" }
+    if zone == "Asia/Amman" { return "<+03>-3" }
+    if zone == "Asia/Anadyr" { return "<+12>-12" }
+    if zone == "Asia/Aqtau" { return "<+05>-5" }
+    if zone == "Asia/Aqtobe" { return "<+05>-5" }
+    if zone == "Asia/Ashgabat" { return "<+05>-5" }
+    if zone == "Asia/Atyrau" { return "<+05>-5" }
+    if zone == "Asia/Baghdad" { return "<+03>-3" }
+    if zone == "Asia/Bahrain" { return "<+03>-3" }
+    if zone == "Asia/Baku" { return "<+04>-4" }
+    if zone == "Asia/Bangkok" { return "<+07>-7" }
+    if zone == "Asia/Barnaul" { return "<+07>-7" }
+    if zone == "Asia/Beirut" { return "EET-2EEST,M3.5.0/0,M10.5.0/0" }
+    if zone == "Asia/Bishkek" { return "<+06>-6" }
+    if zone == "Asia/Brunei" { return "<+08>-8" }
+    if zone == "Asia/Chita" { return "<+09>-9" }
+    if zone == "Asia/Chongqing" { return "CST-8" }
+    if zone == "Asia/Colombo" { return "<+0530>-5:30" }
+    if zone == "Asia/Damascus" { return "<+03>-3" }
+    if zone == "Asia/Dhaka" { return "<+06>-6" }
+    if zone == "Asia/Dili" { return "<+09>-9" }
+    if zone == "Asia/Dubai" { return "<+04>-4" }
+    if zone == "Asia/Dushanbe" { return "<+05>-5" }
+    if zone == "Asia/Famagusta" { return "EET-2EEST,M3.5.0/3,M10.5.0/4" }
+    if zone == "Asia/Gaza" { return "EET-2EEST,M3.4.4/50,M10.4.4/50" }
+    if zone == "Asia/Harbin" { return "CST-8" }
+    if zone == "Asia/Hebron" { return "EET-2EEST,M3.4.4/50,M10.4.4/50" }
+    if zone == "Asia/Ho_Chi_Minh" { return "<+07>-7" }
+    if zone == "Asia/Hong_Kong" { return "HKT-8" }
+    if zone == "Asia/Hovd" { return "<+07>-7" }
+    if zone == "Asia/Irkutsk" { return "<+08>-8" }
+    if zone == "Asia/Istanbul" { return "<+03>-3" }
+    if zone == "Asia/Jakarta" { return "WIB-7" }
+    if zone == "Asia/Jayapura" { return "WIT-9" }
+    if zone == "Asia/Jerusalem" { return "IST-2IDT,M3.4.4/26,M10.5.0" }
+    if zone == "Asia/Kabul" { return "<+0430>-4:30" }
+    if zone == "Asia/Kamchatka" { return "<+12>-12" }
+    if zone == "Asia/Karachi" { return "PKT-5" }
+    if zone == "Asia/Kashgar" { return "<+06>-6" }
+    if zone == "Asia/Kathmandu" { return "<+0545>-5:45" }
+    if zone == "Asia/Khandyga" { return "<+09>-9" }
+    if zone == "Asia/Kolkata" { return "IST-5:30" }
+    if zone == "Asia/Krasnoyarsk" { return "<+07>-7" }
+    if zone == "Asia/Kuala_Lumpur" { return "<+08>-8" }
+    if zone == "Asia/Kuching" { return "<+08>-8" }
+    if zone == "Asia/Kuwait" { return "<+03>-3" }
+    if zone == "Asia/Macau" { return "CST-8" }
+    if zone == "Asia/Magadan" { return "<+11>-11" }
+    if zone == "Asia/Makassar" { return "WITA-8" }
+    if zone == "Asia/Manila" { return "PST-8" }
+    if zone == "Asia/Muscat" { return "<+04>-4" }
+    if zone == "Asia/Nicosia" { return "EET-2EEST,M3.5.0/3,M10.5.0/4" }
+    if zone == "Asia/Novokuznetsk" { return "<+07>-7" }
+    if zone == "Asia/Novosibirsk" { return "<+07>-7" }
+    if zone == "Asia/Omsk" { return "<+06>-6" }
+    if zone == "Asia/Oral" { return "<+05>-5" }
+    if zone == "Asia/Phnom_Penh" { return "<+07>-7" }
+    if zone == "Asia/Pontianak" { return "WIB-7" }
+    if zone == "Asia/Pyongyang" { return "KST-9" }
+    if zone == "Asia/Qatar" { return "<+03>-3" }
+    if zone == "Asia/Qostanay" { return "<+05>-5" }
+    if zone == "Asia/Qyzylorda" { return "<+05>-5" }
+    if zone == "Asia/Riyadh" { return "<+03>-3" }
+    if zone == "Asia/Sakhalin" { return "<+11>-11" }
+    if zone == "Asia/Samarkand" { return "<+05>-5" }
+    if zone == "Asia/Seoul" { return "KST-9" }
+    if zone == "Asia/Shanghai" { return "CST-8" }
+    if zone == "Asia/Singapore" { return "<+08>-8" }
+    if zone == "Asia/Srednekolymsk" { return "<+11>-11" }
+    if zone == "Asia/Taipei" { return "CST-8" }
+    if zone == "Asia/Tashkent" { return "<+05>-5" }
+    if zone == "Asia/Tbilisi" { return "<+04>-4" }
+    if zone == "Asia/Tehran" { return "<+0330>-3:30" }
+    if zone == "Asia/Tel_Aviv" { return "IST-2IDT,M3.4.4/26,M10.5.0" }
+    if zone == "Asia/Thimphu" { return "<+06>-6" }
+    if zone == "Asia/Tokyo" { return "JST-9" }
+    if zone == "Asia/Tomsk" { return "<+07>-7" }
+    if zone == "Asia/Ulaanbaatar" { return "<+08>-8" }
+    if zone == "Asia/Urumqi" { return "<+06>-6" }
+    if zone == "Asia/Ust-Nera" { return "<+10>-10" }
+    if zone == "Asia/Vientiane" { return "<+07>-7" }
+    if zone == "Asia/Vladivostok" { return "<+10>-10" }
+    if zone == "Asia/Yakutsk" { return "<+09>-9" }
+    if zone == "Asia/Yangon" { return "<+0630>-6:30" }
+    if zone == "Asia/Yekaterinburg" { return "<+05>-5" }
+    if zone == "Asia/Yerevan" { return "<+04>-4" }
+    if zone == "Atlantic/Azores" { return "<-01>1<+00>,M3.5.0/0,M10.5.0/1" }
+    if zone == "Atlantic/Bermuda" { return "AST4ADT,M3.2.0,M11.1.0" }
+    if zone == "Atlantic/Canary" { return "WET0WEST,M3.5.0/1,M10.5.0" }
+    if zone == "Atlantic/Cape_Verde" { return "<-01>1" }
+    if zone == "Atlantic/Faroe" { return "WET0WEST,M3.5.0/1,M10.5.0" }
+    if zone == "Atlantic/Jan_Mayen" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Atlantic/Madeira" { return "WET0WEST,M3.5.0/1,M10.5.0" }
+    if zone == "Atlantic/Reykjavik" { return "GMT0" }
+    if zone == "Atlantic/South_Georgia" { return "<-02>2" }
+    if zone == "Atlantic/St_Helena" { return "GMT0" }
+    if zone == "Atlantic/Stanley" { return "<-03>3" }
+    if zone == "Australia/Adelaide" { return "ACST-9:30ACDT,M10.1.0,M4.1.0/3" }
+    if zone == "Australia/Brisbane" { return "AEST-10" }
+    if zone == "Australia/Broken_Hill" { return "ACST-9:30ACDT,M10.1.0,M4.1.0/3" }
+    if zone == "Australia/Canberra" { return "AEST-10AEDT,M10.1.0,M4.1.0/3" }
+    if zone == "Australia/Currie" { return "AEST-10AEDT,M10.1.0,M4.1.0/3" }
+    if zone == "Australia/Darwin" { return "ACST-9:30" }
+    if zone == "Australia/Eucla" { return "<+0845>-8:45" }
+    if zone == "Australia/Hobart" { return "AEST-10AEDT,M10.1.0,M4.1.0/3" }
+    if zone == "Australia/Lindeman" { return "AEST-10" }
+    if zone == "Australia/Lord_Howe" { return "<+1030>-10:30<+11>-11,M10.1.0,M4.1.0" }
+    if zone == "Australia/Melbourne" { return "AEST-10AEDT,M10.1.0,M4.1.0/3" }
+    if zone == "Australia/Perth" { return "AWST-8" }
+    if zone == "Australia/Sydney" { return "AEST-10AEDT,M10.1.0,M4.1.0/3" }
+    if zone == "Australia/Yancowinna" { return "ACST-9:30ACDT,M10.1.0,M4.1.0/3" }
+    if zone == "Etc/GMT" { return "GMT0" }
+    if zone == "Etc/GMT+0" { return "GMT0" }
+    if zone == "Etc/GMT+1" { return "<-01>1" }
+    if zone == "Etc/GMT+10" { return "<-10>10" }
+    if zone == "Etc/GMT+11" { return "<-11>11" }
+    if zone == "Etc/GMT+12" { return "<-12>12" }
+    if zone == "Etc/GMT+2" { return "<-02>2" }
+    if zone == "Etc/GMT+3" { return "<-03>3" }
+    if zone == "Etc/GMT+4" { return "<-04>4" }
+    if zone == "Etc/GMT+5" { return "<-05>5" }
+    if zone == "Etc/GMT+6" { return "<-06>6" }
+    if zone == "Etc/GMT+7" { return "<-07>7" }
+    if zone == "Etc/GMT+8" { return "<-08>8" }
+    if zone == "Etc/GMT+9" { return "<-09>9" }
+    if zone == "Etc/GMT-0" { return "GMT0" }
+    if zone == "Etc/GMT-1" { return "<+01>-1" }
+    if zone == "Etc/GMT-10" { return "<+10>-10" }
+    if zone == "Etc/GMT-11" { return "<+11>-11" }
+    if zone == "Etc/GMT-12" { return "<+12>-12" }
+    if zone == "Etc/GMT-13" { return "<+13>-13" }
+    if zone == "Etc/GMT-14" { return "<+14>-14" }
+    if zone == "Etc/GMT-2" { return "<+02>-2" }
+    if zone == "Etc/GMT-3" { return "<+03>-3" }
+    if zone == "Etc/GMT-4" { return "<+04>-4" }
+    if zone == "Etc/GMT-5" { return "<+05>-5" }
+    if zone == "Etc/GMT-6" { return "<+06>-6" }
+    if zone == "Etc/GMT-7" { return "<+07>-7" }
+    if zone == "Etc/GMT-8" { return "<+08>-8" }
+    if zone == "Etc/GMT-9" { return "<+09>-9" }
+    if zone == "Etc/GMT0" { return "GMT0" }
+    if zone == "Etc/Greenwich" { return "GMT0" }
+    if zone == "Etc/UCT" { return "UTC0" }
+    if zone == "Etc/UTC" { return "UTC0" }
+    if zone == "Etc/Universal" { return "UTC0" }
+    if zone == "Etc/Zulu" { return "UTC0" }
+    if zone == "Europe/Amsterdam" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Andorra" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Astrakhan" { return "<+04>-4" }
+    if zone == "Europe/Athens" { return "EET-2EEST,M3.5.0/3,M10.5.0/4" }
+    if zone == "Europe/Belfast" { return "GMT0BST,M3.5.0/1,M10.5.0" }
+    if zone == "Europe/Belgrade" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Berlin" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Bratislava" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Brussels" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Bucharest" { return "EET-2EEST,M3.5.0/3,M10.5.0/4" }
+    if zone == "Europe/Budapest" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Busingen" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Chisinau" { return "EET-2EEST,M3.5.0/3,M10.5.0/4" }
+    if zone == "Europe/Copenhagen" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Dublin" { return "IST-1GMT0,M10.5.0,M3.5.0/1" }
+    if zone == "Europe/Gibraltar" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Guernsey" { return "GMT0BST,M3.5.0/1,M10.5.0" }
+    if zone == "Europe/Helsinki" { return "EET-2EEST,M3.5.0/3,M10.5.0/4" }
+    if zone == "Europe/Isle_of_Man" { return "GMT0BST,M3.5.0/1,M10.5.0" }
+    if zone == "Europe/Istanbul" { return "<+03>-3" }
+    if zone == "Europe/Jersey" { return "GMT0BST,M3.5.0/1,M10.5.0" }
+    if zone == "Europe/Kaliningrad" { return "EET-2" }
+    if zone == "Europe/Kirov" { return "MSK-3" }
+    if zone == "Europe/Kyiv" { return "EET-2EEST,M3.5.0/3,M10.5.0/4" }
+    if zone == "Europe/Lisbon" { return "WET0WEST,M3.5.0/1,M10.5.0" }
+    if zone == "Europe/Ljubljana" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/London" { return "GMT0BST,M3.5.0/1,M10.5.0" }
+    if zone == "Europe/Luxembourg" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Madrid" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Malta" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Mariehamn" { return "EET-2EEST,M3.5.0/3,M10.5.0/4" }
+    if zone == "Europe/Minsk" { return "<+03>-3" }
+    if zone == "Europe/Monaco" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Moscow" { return "MSK-3" }
+    if zone == "Europe/Nicosia" { return "EET-2EEST,M3.5.0/3,M10.5.0/4" }
+    if zone == "Europe/Oslo" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Paris" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Podgorica" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Prague" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Riga" { return "EET-2EEST,M3.5.0/3,M10.5.0/4" }
+    if zone == "Europe/Rome" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Samara" { return "<+04>-4" }
+    if zone == "Europe/San_Marino" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Sarajevo" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Saratov" { return "<+04>-4" }
+    if zone == "Europe/Simferopol" { return "MSK-3" }
+    if zone == "Europe/Skopje" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Sofia" { return "EET-2EEST,M3.5.0/3,M10.5.0/4" }
+    if zone == "Europe/Stockholm" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Tallinn" { return "EET-2EEST,M3.5.0/3,M10.5.0/4" }
+    if zone == "Europe/Tirane" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Tiraspol" { return "EET-2EEST,M3.5.0/3,M10.5.0/4" }
+    if zone == "Europe/Ulyanovsk" { return "<+04>-4" }
+    if zone == "Europe/Vaduz" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Vatican" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Vienna" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Vilnius" { return "EET-2EEST,M3.5.0/3,M10.5.0/4" }
+    if zone == "Europe/Volgograd" { return "MSK-3" }
+    if zone == "Europe/Warsaw" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Zagreb" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Europe/Zurich" { return "CET-1CEST,M3.5.0,M10.5.0/3" }
+    if zone == "Factory" { return "<-00>0" }
+    if zone == "GMT" { return "GMT0" }
+    if zone == "Indian/Antananarivo" { return "EAT-3" }
+    if zone == "Indian/Chagos" { return "<+06>-6" }
+    if zone == "Indian/Christmas" { return "<+07>-7" }
+    if zone == "Indian/Cocos" { return "<+0630>-6:30" }
+    if zone == "Indian/Comoro" { return "EAT-3" }
+    if zone == "Indian/Kerguelen" { return "<+05>-5" }
+    if zone == "Indian/Mahe" { return "<+04>-4" }
+    if zone == "Indian/Maldives" { return "<+05>-5" }
+    if zone == "Indian/Mauritius" { return "<+04>-4" }
+    if zone == "Indian/Mayotte" { return "EAT-3" }
+    if zone == "Indian/Reunion" { return "<+04>-4" }
+    if zone == "Pacific/Apia" { return "<+13>-13" }
+    if zone == "Pacific/Auckland" { return "NZST-12NZDT,M9.5.0,M4.1.0/3" }
+    if zone == "Pacific/Bougainville" { return "<+11>-11" }
+    if zone == "Pacific/Chatham" { return "<+1245>-12:45<+1345>,M9.5.0/2:45,M4.1.0/3:45" }
+    if zone == "Pacific/Chuuk" { return "<+10>-10" }
+    if zone == "Pacific/Easter" { return "<-06>6<-05>,M9.1.6/22,M4.1.6/22" }
+    if zone == "Pacific/Efate" { return "<+11>-11" }
+    if zone == "Pacific/Fakaofo" { return "<+13>-13" }
+    if zone == "Pacific/Fiji" { return "<+12>-12" }
+    if zone == "Pacific/Funafuti" { return "<+12>-12" }
+    if zone == "Pacific/Galapagos" { return "<-06>6" }
+    if zone == "Pacific/Gambier" { return "<-09>9" }
+    if zone == "Pacific/Guadalcanal" { return "<+11>-11" }
+    if zone == "Pacific/Guam" { return "ChST-10" }
+    if zone == "Pacific/Honolulu" { return "HST10" }
+    if zone == "Pacific/Johnston" { return "HST10" }
+    if zone == "Pacific/Kanton" { return "<+13>-13" }
+    if zone == "Pacific/Kiritimati" { return "<+14>-14" }
+    if zone == "Pacific/Kosrae" { return "<+11>-11" }
+    if zone == "Pacific/Kwajalein" { return "<+12>-12" }
+    if zone == "Pacific/Majuro" { return "<+12>-12" }
+    if zone == "Pacific/Marquesas" { return "<-0930>9:30" }
+    if zone == "Pacific/Midway" { return "SST11" }
+    if zone == "Pacific/Nauru" { return "<+12>-12" }
+    if zone == "Pacific/Niue" { return "<-11>11" }
+    if zone == "Pacific/Norfolk" { return "<+11>-11<+12>,M10.1.0,M4.1.0/3" }
+    if zone == "Pacific/Noumea" { return "<+11>-11" }
+    if zone == "Pacific/Pago_Pago" { return "SST11" }
+    if zone == "Pacific/Palau" { return "<+09>-9" }
+    if zone == "Pacific/Pitcairn" { return "<-08>8" }
+    if zone == "Pacific/Pohnpei" { return "<+11>-11" }
+    if zone == "Pacific/Port_Moresby" { return "<+10>-10" }
+    if zone == "Pacific/Rarotonga" { return "<-10>10" }
+    if zone == "Pacific/Saipan" { return "ChST-10" }
+    if zone == "Pacific/Samoa" { return "SST11" }
+    if zone == "Pacific/Tahiti" { return "<-10>10" }
+    if zone == "Pacific/Tarawa" { return "<+12>-12" }
+    if zone == "Pacific/Tongatapu" { return "<+13>-13" }
+    if zone == "Pacific/Wake" { return "<+12>-12" }
+    if zone == "Pacific/Wallis" { return "<+12>-12" }
+    if zone == "Pacific/Yap" { return "<+10>-10" }
+    if zone == "UTC" { return "UTC0" }
+    if zone == "localtime" { return "EST5EDT,M3.2.0,M11.1.0" }
+    if zone == "posixrules" { return "EST5EDT,M3.2.0,M11.1.0" }
+    ""
+}
+
+/// IANA names from the installed time zone database.
+pub fn time_zone_names() -> Vec<str> {
+    [
+        "Africa/Abidjan",
+        "Africa/Accra",
+        "Africa/Addis_Ababa",
+        "Africa/Algiers",
+        "Africa/Asmara",
+        "Africa/Bamako",
+        "Africa/Bangui",
+        "Africa/Banjul",
+        "Africa/Bissau",
+        "Africa/Blantyre",
+        "Africa/Brazzaville",
+        "Africa/Bujumbura",
+        "Africa/Cairo",
+        "Africa/Casablanca",
+        "Africa/Ceuta",
+        "Africa/Conakry",
+        "Africa/Dakar",
+        "Africa/Dar_es_Salaam",
+        "Africa/Djibouti",
+        "Africa/Douala",
+        "Africa/El_Aaiun",
+        "Africa/Freetown",
+        "Africa/Gaborone",
+        "Africa/Harare",
+        "Africa/Johannesburg",
+        "Africa/Juba",
+        "Africa/Kampala",
+        "Africa/Khartoum",
+        "Africa/Kigali",
+        "Africa/Kinshasa",
+        "Africa/Lagos",
+        "Africa/Libreville",
+        "Africa/Lome",
+        "Africa/Luanda",
+        "Africa/Lubumbashi",
+        "Africa/Lusaka",
+        "Africa/Malabo",
+        "Africa/Maputo",
+        "Africa/Maseru",
+        "Africa/Mbabane",
+        "Africa/Mogadishu",
+        "Africa/Monrovia",
+        "Africa/Nairobi",
+        "Africa/Ndjamena",
+        "Africa/Niamey",
+        "Africa/Nouakchott",
+        "Africa/Ouagadougou",
+        "Africa/Porto-Novo",
+        "Africa/Sao_Tome",
+        "Africa/Timbuktu",
+        "Africa/Tripoli",
+        "Africa/Tunis",
+        "Africa/Windhoek",
+        "America/Adak",
+        "America/Anchorage",
+        "America/Anguilla",
+        "America/Antigua",
+        "America/Araguaina",
+        "America/Argentina/Buenos_Aires",
+        "America/Argentina/Catamarca",
+        "America/Argentina/Cordoba",
+        "America/Argentina/Jujuy",
+        "America/Argentina/La_Rioja",
+        "America/Argentina/Mendoza",
+        "America/Argentina/Rio_Gallegos",
+        "America/Argentina/Salta",
+        "America/Argentina/San_Juan",
+        "America/Argentina/San_Luis",
+        "America/Argentina/Tucuman",
+        "America/Argentina/Ushuaia",
+        "America/Aruba",
+        "America/Asuncion",
+        "America/Atikokan",
+        "America/Atka",
+        "America/Bahia",
+        "America/Bahia_Banderas",
+        "America/Barbados",
+        "America/Belem",
+        "America/Belize",
+        "America/Blanc-Sablon",
+        "America/Boa_Vista",
+        "America/Bogota",
+        "America/Boise",
+        "America/Cambridge_Bay",
+        "America/Campo_Grande",
+        "America/Cancun",
+        "America/Caracas",
+        "America/Cayenne",
+        "America/Cayman",
+        "America/Chicago",
+        "America/Chihuahua",
+        "America/Ciudad_Juarez",
+        "America/Coral_Harbour",
+        "America/Costa_Rica",
+        "America/Coyhaique",
+        "America/Creston",
+        "America/Cuiaba",
+        "America/Curacao",
+        "America/Danmarkshavn",
+        "America/Dawson",
+        "America/Dawson_Creek",
+        "America/Denver",
+        "America/Detroit",
+        "America/Dominica",
+        "America/Edmonton",
+        "America/Eirunepe",
+        "America/El_Salvador",
+        "America/Ensenada",
+        "America/Fort_Nelson",
+        "America/Fortaleza",
+        "America/Glace_Bay",
+        "America/Goose_Bay",
+        "America/Grand_Turk",
+        "America/Grenada",
+        "America/Guadeloupe",
+        "America/Guatemala",
+        "America/Guayaquil",
+        "America/Guyana",
+        "America/Halifax",
+        "America/Havana",
+        "America/Hermosillo",
+        "America/Indiana/Indianapolis",
+        "America/Indiana/Knox",
+        "America/Indiana/Marengo",
+        "America/Indiana/Petersburg",
+        "America/Indiana/Tell_City",
+        "America/Indiana/Vevay",
+        "America/Indiana/Vincennes",
+        "America/Indiana/Winamac",
+        "America/Inuvik",
+        "America/Iqaluit",
+        "America/Jamaica",
+        "America/Juneau",
+        "America/Kentucky/Louisville",
+        "America/Kentucky/Monticello",
+        "America/Kralendijk",
+        "America/La_Paz",
+        "America/Lima",
+        "America/Los_Angeles",
+        "America/Lower_Princes",
+        "America/Maceio",
+        "America/Managua",
+        "America/Manaus",
+        "America/Marigot",
+        "America/Martinique",
+        "America/Matamoros",
+        "America/Mazatlan",
+        "America/Menominee",
+        "America/Merida",
+        "America/Metlakatla",
+        "America/Mexico_City",
+        "America/Miquelon",
+        "America/Moncton",
+        "America/Monterrey",
+        "America/Montevideo",
+        "America/Montreal",
+        "America/Montserrat",
+        "America/Nassau",
+        "America/New_York",
+        "America/Nipigon",
+        "America/Nome",
+        "America/Noronha",
+        "America/North_Dakota/Beulah",
+        "America/North_Dakota/Center",
+        "America/North_Dakota/New_Salem",
+        "America/Nuuk",
+        "America/Ojinaga",
+        "America/Panama",
+        "America/Pangnirtung",
+        "America/Paramaribo",
+        "America/Phoenix",
+        "America/Port-au-Prince",
+        "America/Port_of_Spain",
+        "America/Porto_Acre",
+        "America/Porto_Velho",
+        "America/Puerto_Rico",
+        "America/Punta_Arenas",
+        "America/Rainy_River",
+        "America/Rankin_Inlet",
+        "America/Recife",
+        "America/Regina",
+        "America/Resolute",
+        "America/Rio_Branco",
+        "America/Santa_Isabel",
+        "America/Santarem",
+        "America/Santiago",
+        "America/Santo_Domingo",
+        "America/Sao_Paulo",
+        "America/Scoresbysund",
+        "America/Shiprock",
+        "America/Sitka",
+        "America/St_Barthelemy",
+        "America/St_Johns",
+        "America/St_Kitts",
+        "America/St_Lucia",
+        "America/St_Thomas",
+        "America/St_Vincent",
+        "America/Swift_Current",
+        "America/Tegucigalpa",
+        "America/Thule",
+        "America/Thunder_Bay",
+        "America/Tijuana",
+        "America/Toronto",
+        "America/Tortola",
+        "America/Vancouver",
+        "America/Virgin",
+        "America/Whitehorse",
+        "America/Winnipeg",
+        "America/Yakutat",
+        "America/Yellowknife",
+        "Antarctica/Casey",
+        "Antarctica/Davis",
+        "Antarctica/DumontDUrville",
+        "Antarctica/Macquarie",
+        "Antarctica/Mawson",
+        "Antarctica/McMurdo",
+        "Antarctica/Palmer",
+        "Antarctica/Rothera",
+        "Antarctica/Syowa",
+        "Antarctica/Troll",
+        "Antarctica/Vostok",
+        "Arctic/Longyearbyen",
+        "Asia/Aden",
+        "Asia/Almaty",
+        "Asia/Amman",
+        "Asia/Anadyr",
+        "Asia/Aqtau",
+        "Asia/Aqtobe",
+        "Asia/Ashgabat",
+        "Asia/Atyrau",
+        "Asia/Baghdad",
+        "Asia/Bahrain",
+        "Asia/Baku",
+        "Asia/Bangkok",
+        "Asia/Barnaul",
+        "Asia/Beirut",
+        "Asia/Bishkek",
+        "Asia/Brunei",
+        "Asia/Chita",
+        "Asia/Chongqing",
+        "Asia/Colombo",
+        "Asia/Damascus",
+        "Asia/Dhaka",
+        "Asia/Dili",
+        "Asia/Dubai",
+        "Asia/Dushanbe",
+        "Asia/Famagusta",
+        "Asia/Gaza",
+        "Asia/Harbin",
+        "Asia/Hebron",
+        "Asia/Ho_Chi_Minh",
+        "Asia/Hong_Kong",
+        "Asia/Hovd",
+        "Asia/Irkutsk",
+        "Asia/Istanbul",
+        "Asia/Jakarta",
+        "Asia/Jayapura",
+        "Asia/Jerusalem",
+        "Asia/Kabul",
+        "Asia/Kamchatka",
+        "Asia/Karachi",
+        "Asia/Kashgar",
+        "Asia/Kathmandu",
+        "Asia/Khandyga",
+        "Asia/Kolkata",
+        "Asia/Krasnoyarsk",
+        "Asia/Kuala_Lumpur",
+        "Asia/Kuching",
+        "Asia/Kuwait",
+        "Asia/Macau",
+        "Asia/Magadan",
+        "Asia/Makassar",
+        "Asia/Manila",
+        "Asia/Muscat",
+        "Asia/Nicosia",
+        "Asia/Novokuznetsk",
+        "Asia/Novosibirsk",
+        "Asia/Omsk",
+        "Asia/Oral",
+        "Asia/Phnom_Penh",
+        "Asia/Pontianak",
+        "Asia/Pyongyang",
+        "Asia/Qatar",
+        "Asia/Qostanay",
+        "Asia/Qyzylorda",
+        "Asia/Riyadh",
+        "Asia/Sakhalin",
+        "Asia/Samarkand",
+        "Asia/Seoul",
+        "Asia/Shanghai",
+        "Asia/Singapore",
+        "Asia/Srednekolymsk",
+        "Asia/Taipei",
+        "Asia/Tashkent",
+        "Asia/Tbilisi",
+        "Asia/Tehran",
+        "Asia/Tel_Aviv",
+        "Asia/Thimphu",
+        "Asia/Tokyo",
+        "Asia/Tomsk",
+        "Asia/Ulaanbaatar",
+        "Asia/Urumqi",
+        "Asia/Ust-Nera",
+        "Asia/Vientiane",
+        "Asia/Vladivostok",
+        "Asia/Yakutsk",
+        "Asia/Yangon",
+        "Asia/Yekaterinburg",
+        "Asia/Yerevan",
+        "Atlantic/Azores",
+        "Atlantic/Bermuda",
+        "Atlantic/Canary",
+        "Atlantic/Cape_Verde",
+        "Atlantic/Faroe",
+        "Atlantic/Jan_Mayen",
+        "Atlantic/Madeira",
+        "Atlantic/Reykjavik",
+        "Atlantic/South_Georgia",
+        "Atlantic/St_Helena",
+        "Atlantic/Stanley",
+        "Australia/Adelaide",
+        "Australia/Brisbane",
+        "Australia/Broken_Hill",
+        "Australia/Canberra",
+        "Australia/Currie",
+        "Australia/Darwin",
+        "Australia/Eucla",
+        "Australia/Hobart",
+        "Australia/Lindeman",
+        "Australia/Lord_Howe",
+        "Australia/Melbourne",
+        "Australia/Perth",
+        "Australia/Sydney",
+        "Australia/Yancowinna",
+        "Etc/GMT",
+        "Etc/GMT+0",
+        "Etc/GMT+1",
+        "Etc/GMT+10",
+        "Etc/GMT+11",
+        "Etc/GMT+12",
+        "Etc/GMT+2",
+        "Etc/GMT+3",
+        "Etc/GMT+4",
+        "Etc/GMT+5",
+        "Etc/GMT+6",
+        "Etc/GMT+7",
+        "Etc/GMT+8",
+        "Etc/GMT+9",
+        "Etc/GMT-0",
+        "Etc/GMT-1",
+        "Etc/GMT-10",
+        "Etc/GMT-11",
+        "Etc/GMT-12",
+        "Etc/GMT-13",
+        "Etc/GMT-14",
+        "Etc/GMT-2",
+        "Etc/GMT-3",
+        "Etc/GMT-4",
+        "Etc/GMT-5",
+        "Etc/GMT-6",
+        "Etc/GMT-7",
+        "Etc/GMT-8",
+        "Etc/GMT-9",
+        "Etc/GMT0",
+        "Etc/Greenwich",
+        "Etc/UCT",
+        "Etc/UTC",
+        "Etc/Universal",
+        "Etc/Zulu",
+        "Europe/Amsterdam",
+        "Europe/Andorra",
+        "Europe/Astrakhan",
+        "Europe/Athens",
+        "Europe/Belfast",
+        "Europe/Belgrade",
+        "Europe/Berlin",
+        "Europe/Bratislava",
+        "Europe/Brussels",
+        "Europe/Bucharest",
+        "Europe/Budapest",
+        "Europe/Busingen",
+        "Europe/Chisinau",
+        "Europe/Copenhagen",
+        "Europe/Dublin",
+        "Europe/Gibraltar",
+        "Europe/Guernsey",
+        "Europe/Helsinki",
+        "Europe/Isle_of_Man",
+        "Europe/Istanbul",
+        "Europe/Jersey",
+        "Europe/Kaliningrad",
+        "Europe/Kirov",
+        "Europe/Kyiv",
+        "Europe/Lisbon",
+        "Europe/Ljubljana",
+        "Europe/London",
+        "Europe/Luxembourg",
+        "Europe/Madrid",
+        "Europe/Malta",
+        "Europe/Mariehamn",
+        "Europe/Minsk",
+        "Europe/Monaco",
+        "Europe/Moscow",
+        "Europe/Nicosia",
+        "Europe/Oslo",
+        "Europe/Paris",
+        "Europe/Podgorica",
+        "Europe/Prague",
+        "Europe/Riga",
+        "Europe/Rome",
+        "Europe/Samara",
+        "Europe/San_Marino",
+        "Europe/Sarajevo",
+        "Europe/Saratov",
+        "Europe/Simferopol",
+        "Europe/Skopje",
+        "Europe/Sofia",
+        "Europe/Stockholm",
+        "Europe/Tallinn",
+        "Europe/Tirane",
+        "Europe/Tiraspol",
+        "Europe/Ulyanovsk",
+        "Europe/Vaduz",
+        "Europe/Vatican",
+        "Europe/Vienna",
+        "Europe/Vilnius",
+        "Europe/Volgograd",
+        "Europe/Warsaw",
+        "Europe/Zagreb",
+        "Europe/Zurich",
+        "Factory",
+        "GMT",
+        "Indian/Antananarivo",
+        "Indian/Chagos",
+        "Indian/Christmas",
+        "Indian/Cocos",
+        "Indian/Comoro",
+        "Indian/Kerguelen",
+        "Indian/Mahe",
+        "Indian/Maldives",
+        "Indian/Mauritius",
+        "Indian/Mayotte",
+        "Indian/Reunion",
+        "Pacific/Apia",
+        "Pacific/Auckland",
+        "Pacific/Bougainville",
+        "Pacific/Chatham",
+        "Pacific/Chuuk",
+        "Pacific/Easter",
+        "Pacific/Efate",
+        "Pacific/Fakaofo",
+        "Pacific/Fiji",
+        "Pacific/Funafuti",
+        "Pacific/Galapagos",
+        "Pacific/Gambier",
+        "Pacific/Guadalcanal",
+        "Pacific/Guam",
+        "Pacific/Honolulu",
+        "Pacific/Johnston",
+        "Pacific/Kanton",
+        "Pacific/Kiritimati",
+        "Pacific/Kosrae",
+        "Pacific/Kwajalein",
+        "Pacific/Majuro",
+        "Pacific/Marquesas",
+        "Pacific/Midway",
+        "Pacific/Nauru",
+        "Pacific/Niue",
+        "Pacific/Norfolk",
+        "Pacific/Noumea",
+        "Pacific/Pago_Pago",
+        "Pacific/Palau",
+        "Pacific/Pitcairn",
+        "Pacific/Pohnpei",
+        "Pacific/Port_Moresby",
+        "Pacific/Rarotonga",
+        "Pacific/Saipan",
+        "Pacific/Samoa",
+        "Pacific/Tahiti",
+        "Pacific/Tarawa",
+        "Pacific/Tongatapu",
+        "Pacific/Wake",
+        "Pacific/Wallis",
+        "Pacific/Yap",
+        "UTC",
+        "localtime",
+        "posixrules"
+    ]
+}

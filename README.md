@@ -8,8 +8,8 @@ mit license is in license
 
 Tables keep a row index: the default `RangeIndex`, a labelled `Index`, or a `MultiIndex`. Column names may have more than one level. Columns include timezone-aware timestamps, categories, nested lists, and nested records.
 
-`to_parquet` writes uncompressed PLAIN Parquet. `read_parquet` reads uncompressed PLAIN files with boolean, int32, int64, double, and byte-array columns. `to_excel` writes a one-sheet `.xlsx` workbook. `read_excel` reads the first sheet of a workbook whose ZIP parts are stored or deflated.
+`to_parquet` writes uncompressed PLAIN Parquet. `to_parquet_codec` can write Snappy, gzip, or zstd. `read_parquet` reads those codecs, dictionary pages, and nested LIST columns. `to_excel` writes a one-sheet `.xlsx` workbook with Excel date serials. `read_excel` and `read_excel_sheet` read stored or deflated workbooks, extra sheets, and date-formatted cells.
 
 Inner, left, and right merges use a hash join. `drop_duplicates` on one `int64` column uses a hash set. `filter` gathers kept rows in one pass.
 
-Named time zones cover UTC, fixed offsets, and a set of civil zones with daylight-saving rules. The full IANA database is not included. Parquet dictionary pages, compressed codecs, and nested Parquet schemas are not read. Excel styles, extra sheets, and date serials are not interpreted.
+Time zones use the IANA names and POSIX rules from the installed time zone database, plus UTC and fixed offsets. `read_json` keeps nested lists and objects. `json_normalize` flattens struct columns. Excel styles beyond date formats, LZO/Brotli/LZ4 Parquet, and nested Parquet MAP schemas are still missing. This is not a complete pandas API.

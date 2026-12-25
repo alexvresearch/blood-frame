@@ -146,3 +146,51 @@ pub fn Column.at(c: Column, row: u64) -> Option<str> fails { Error } {
     if missing_at(c, row) { .None } else { .Some(text_at(c, row)) }
 }
 pub fn Column.iat(c: Column, row: u64) -> Option<str> fails { Error } { c.at(row)? }
+
+/// Infers a tighter type for each column, like `DataFrame.convert_dtypes`.
+pub fn Frame.convert_dtypes(f: Frame) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        append(mut out, f.names[i].clone(), convert_one(f.cols[i])?)?
+    }
+    out.rows = f.rows
+    move out
+}
+priv fn convert_one(c: Column) -> Column fails { Error } {
+    if c is .Str(v) {
+        let ints = true
+        let nums = true
+        let bools = true
+        let any = false
+        for x in v {
+            let .Some(s) = x else { continue }
+            any = true
+            if try { std.num.parse_i64(s.trim())?; true } catch { _ => false } == false { ints = false }
+            if try { std.num.parse_f64(s.trim())?; true } catch { _ => false } == false { nums = false }
+            if s != "true" && s != "false" && s != "True" && s != "False" { bools = false }
+        }
+        if !any { return c.clone() }
+        if bools { return Column.Bool([if x is .Some(s) { s == "true" || s == "True" } else { false } for x in v]) }
+        if ints {
+            let gaps = false
+            for x in v { if x.is_none() { gaps = true } }
+            if !gaps { return Column.I64([std.num.parse_i64(x ?? "0") ?? 0 for x in v]) }
+        }
+        if nums { return Column.F64([if x is .Some(s) { std.num.parse_f64(s) ?? std.f64.NAN } else { std.f64.NAN } for x in v]) }
+    }
+    c.clone()
+}
+
+/// Whether each timezone-aware instant is in daylight saving time.
+pub fn Column.dt_dst(c: Column) -> Vec<bool> fails { Error } {
+    let .Tz(z) = c else { fail Error.BadType { name: c.dtype() } }
+    let out: Vec<bool> = []
+    for t in z.utc {
+        if t == NAT { out.push(false); continue }
+        let secs = floor_div(t, SECOND)
+        let off = zone_offset_secs(z.zone, secs)
+        let jan = zone_offset_secs(z.zone, secs - 180 * 86400)
+        out.push(off > jan || off > zone_offset_secs(z.zone, secs + 180 * 86400))
+    }
+    move out
+}

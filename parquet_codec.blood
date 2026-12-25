@@ -1,0 +1,166 @@
+/// Parquet codecs, dictionary pages, and repetition/definition levels.
+namespace df
+
+priv fn pq_codec_code(name: str) -> i64 fails { Error } {
+    match name {
+        "" | "none" | "uncompressed" => 0,
+        "snappy" => 1,
+        "gzip" => 2,
+        "zstd" => 6,
+        _ => fail Error.BadArgument { name: "codec" },
+    }
+}
+
+priv fn pq_compress(codec: i64, body: [u8]) -> Vec<u8> fails { Error } {
+    match codec {
+        0 => [b for b in body],
+        1 => snappy_compress(body),
+        2 => std.compress.gzip.compress(body),
+        6 => std.compress.zstd.compress(body),
+        _ => fail Error.BadArgument { name: "codec" },
+    }
+}
+
+priv fn pq_decompress(codec: i64, body: [u8], raw: u64) -> Vec<u8> fails { Error } {
+    match codec {
+        0 => [b for b in body],
+        1 => snappy_decompress(body)?,
+        2 => try { std.compress.gzip.decompress(body, std.num.max(raw, 1))? } catch { _ => fail Error.BadArgument { name: "gzip" } },
+        6 => try { std.compress.zstd.decompress(body, std.num.max(raw, 1))? } catch { _ => fail Error.BadArgument { name: "zstd" } },
+        _ => fail Error.BadArgument { name: "codec" },
+    }
+}
+
+priv fn bit_width(max_level: u64) -> u64 {
+    if max_level == 0 { return 0 }
+    let w: u64 = 0
+    let n = max_level
+    while n > 0 { n = n >> 1; w = w + 1 }
+    w
+}
+
+priv fn read_levels(enc: [u8], n: u64, max_level: u64) -> Vec<u64> fails { Error } {
+    let width = bit_width(max_level)
+    if width == 0 { return [0 for _ in 0..n] }
+    read_rle_hybrid(enc, n, width)?
+}
+
+priv fn read_rle_hybrid(enc: [u8], n: u64, width: u64) -> Vec<u64> fails { Error } {
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while out.len() < n {
+        let (hdr, next) = varint_at(enc, i)?
+        i = next
+        if hdr & 1 == 0 {
+            let run = hdr >> 1
+            let nbytes = (width + 7) / 8
+            if i + nbytes > enc.len() { fail Error.BadArgument { name: "parquet" } }
+            let val: u64 = 0
+            for b in 0..nbytes { val = val | (enc[i + b].to_u64() << (8 * b)) }
+            i = i + nbytes
+            for _ in 0..run { if out.len() < n { out.push(val) } }
+        } else {
+            let groups = hdr >> 1
+            let bits_needed = groups * 8 * width
+            let nbytes = (bits_needed + 7) / 8
+            if i + nbytes > enc.len() { fail Error.BadArgument { name: "parquet" } }
+            let bit: u64 = 0
+            for _ in 0..(groups * 8) {
+                if out.len() >= n { break }
+                let val: u64 = 0
+                for k in 0..width {
+                    let byte = enc[i + (bit / 8)]
+                    val = val | ((((byte.to_u64() >> (bit % 8)) & 1)) << k)
+                    bit = bit + 1
+                }
+                out.push(val)
+            }
+            i = i + nbytes
+        }
+    }
+    if out.len() != n { fail Error.BadArgument { name: "parquet" } }
+    move out
+}
+
+priv fn put_levels(mut body: Vec<u8>, levels: [u64], max_level: u64) {
+    let width = bit_width(max_level)
+    if width == 0 { return }
+    let encoded: Vec<u8> = []
+    let i: u64 = 0
+    while i < levels.len() {
+        let left = levels.len() - i
+        let groups = (left + 7) / 8
+        put_varint(mut encoded, (groups << 1) | 1)
+        for g in 0..groups {
+            let bit: u64 = 0
+            let byte: u64 = 0
+            for s in 0..8 {
+                let at = i + g * 8 + s
+                let val = if at < levels.len() { levels[at] } else { 0 }
+                for k in 0..width {
+                    if ((val >> k) & 1) == 1 { byte = byte | (1 << bit) }
+                    bit = bit + 1
+                    if bit == 8 { encoded.push(low_byte(byte)); byte = 0; bit = 0 }
+                }
+            }
+            if bit > 0 { encoded.push(low_byte(byte)) }
+        }
+        i = i + groups * 8
+    }
+    put_u32(mut body, encoded.len())
+    for b in encoded { body.push(b) }
+}
+
+priv fn decode_plain_values(kind: PQ, body: [u8], n: u64) -> (Vec<i64>, Vec<f64>, Vec<str>, Vec<bool>) fails { Error } {
+    let ints: Vec<i64> = []
+    let floats: Vec<f64> = []
+    let words: Vec<str> = []
+    let bools: Vec<bool> = []
+    match kind {
+        .Bool => {
+            let k: u64 = 0
+            while bools.len() < n {
+                let byte = if k / 8 < body.len() { body[k / 8].to_u64() } else { 0 }
+                bools.push(((byte >> (k % 8)) & 1) == 1)
+                k = k + 1
+            }
+        }
+        .I32 | .I64 => {
+            let width: u64 = if kind == .I32 { 4 } else { 8 }
+            let at: u64 = 0
+            for _ in 0..n {
+                if at + width > body.len() { fail Error.BadArgument { name: "parquet" } }
+                ints.push(if width == 4 { get_u32(body, at).to_i64() } else { get_i64(body, at) })
+                at = at + width
+            }
+        }
+        .Double => {
+            let at: u64 = 0
+            for _ in 0..n {
+                if at + 8 > body.len() { fail Error.BadArgument { name: "parquet" } }
+                floats.push(std.f64.from_bits(get_u64(body, at)))
+                at = at + 8
+            }
+        }
+        .Bytes => {
+            let at: u64 = 0
+            for _ in 0..n {
+                if at + 4 > body.len() { fail Error.BadArgument { name: "parquet" } }
+                let len = get_u32(body, at)
+                at = at + 4
+                if at + len > body.len() { fail Error.BadArgument { name: "parquet" } }
+                let s = try { std.text.from_utf8_slice(body[at..at + len])? } catch { std.Malformed { .. } => fail Error.BadText { line: 0 } }
+                words.push(s)
+                at = at + len
+            }
+        }
+    }
+    (move ints, move floats, move words, move bools)
+}
+
+priv fn dict_indices(body: [u8], n: u64) -> Vec<u64> fails { Error } {
+    if body.is_empty() { fail Error.BadArgument { name: "parquet" } }
+    let width = body[0].to_u64()
+    if width == 0 { return [0 for _ in 0..n] }
+    read_rle_hybrid(body[1..], n, width)?
+}

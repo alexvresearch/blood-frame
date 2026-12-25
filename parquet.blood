@@ -1,6 +1,6 @@
-/// Apache Parquet reading and writing. Pages use PLAIN encoding and are uncompressed.
-/// Files written here use definition-level RLE for optional columns. The reader accepts
-/// uncompressed PLAIN files with INT64, DOUBLE, BOOLEAN, and BYTE_ARRAY columns.
+/// Apache Parquet reading and writing. The writer can emit uncompressed, Snappy, gzip, or
+/// zstd pages, and nested LIST columns. The reader accepts PLAIN and dictionary pages,
+/// those codecs, definition and repetition levels, and nested list schemas.
 namespace df
 
 priv const PAR1: [u8; 4] = [80, 65, 82, 49]
@@ -8,26 +8,56 @@ priv const PAR1: [u8; 4] = [80, 65, 82, 49]
 @derive(Copy, std.Eq)
 priv enum PQ { Bool, I32, I64, Double, Bytes }
 
-priv struct PQCol { name: str, kind: PQ, optional: bool, offset: u64, size: u64, n: u64, dtype: str, extra: str }
+priv struct PQCol {
+    name: str,
+    kind: PQ,
+    optional: bool,
+    offset: u64,
+    size: u64,
+    n: u64,
+    dtype: str,
+    extra: str,
+    codec: i64,
+    max_def: u64,
+    max_rep: u64,
+    dict_offset: u64,
+    nested: bool,
+}
 
-/// Writes a one-row-group Parquet file.
+priv fn blank_col() -> PQCol {
+    PQCol { name: "", kind: .Bytes, optional: false, offset: 0, size: 0, n: 0, dtype: "", extra: "", codec: 0, max_def: 0, max_rep: 0, dict_offset: 0, nested: false }
+}
+
+/// Writes a one-row-group uncompressed Parquet file.
 pub fn Frame.to_parquet(f: Frame) -> Vec<u8> {
+    try { f.to_parquet_codec("uncompressed")? } catch { _ => [] }
+}
+
+/// Writes Parquet with codec `uncompressed`, `snappy`, `gzip`, or `zstd`.
+pub fn Frame.to_parquet_codec(f: Frame, codec: str) -> Vec<u8> fails { Error } {
+    let code = pq_codec_code(codec)?
     let out: Vec<u8> = []
     for b in PAR1 { out.push(b) }
     let chunks: Vec<PQCol> = []
     for i in 0..f.cols.len() {
-        let page = write_page(f.cols[i])
+        let nested = f.cols[i] is .List(_)
+        let page = write_page(f.cols[i], code)?
         let offset = out.len()
         for b in page { out.push(b) }
         chunks.push(PQCol {
             name: f.names[i].clone(),
-            kind: pq_of(f.cols[i]),
-            optional: needs_optional(f.cols[i]),
+            kind: if nested { .Bytes } else { pq_of(f.cols[i]) },
+            optional: nested || needs_optional(f.cols[i]),
             offset,
             size: page.len(),
-            n: f.rows,
+            n: if nested { list_value_count(f.cols[i]) } else { f.rows },
             dtype: f.cols[i].dtype(),
             extra: extra_of(f.cols[i]),
+            codec: code,
+            max_def: if nested { 3 } else { if needs_optional(f.cols[i]) { 1 } else { 0 } },
+            max_rep: if nested { 1 } else { 0 },
+            dict_offset: 0,
+            nested,
         })
     }
     let footer = write_footer(f.rows, chunks)
@@ -38,7 +68,17 @@ pub fn Frame.to_parquet(f: Frame) -> Vec<u8> {
     move out
 }
 
-/// Reads an uncompressed PLAIN Parquet file.
+priv fn list_value_count(c: Column) -> u64 {
+    let .List(v) = c else { return c.len() }
+    let n: u64 = 0
+    for cell in v {
+        if cell is .Some(items) { if items.is_empty() { n = n + 1 } else { n = n + items.len() } }
+        else { n = n + 1 }
+    }
+    n
+}
+
+/// Reads a Parquet file, including compressed, dictionary, and nested list columns.
 pub fn read_parquet(data: [u8]) -> Frame fails { Error } {
     if data.len() < 12 { fail Error.BadArgument { name: "parquet" } }
     if !magic_at(data, 0) || !magic_at(data, data.len() - 4) { fail Error.BadArgument { name: "parquet" } }
@@ -72,26 +112,55 @@ priv fn extra_of(c: Column) -> str {
 }
 priv fn needs_optional(c: Column) -> bool { !(c is .I64(_) || c is .Bool(_)) || c.count() < c.len() }
 
-priv fn write_page(c: Column) -> Vec<u8> {
+priv fn write_page(c: Column, codec: i64) -> Vec<u8> fails { Error } {
     let body: Vec<u8> = []
-    if needs_optional(c) {
-        let present: Vec<bool> = [!missing_at(c, i) for i in 0..c.len()]
-        put_def_levels(mut body, present)
+    let nvals = c.len()
+    if c is .List(v) {
+        let reps: Vec<u64> = []
+        let defs: Vec<u64> = []
+        let items: Vec<str> = []
+        for cell in v {
+            if cell is .Some(xs) {
+                if xs.is_empty() { reps.push(0); defs.push(1); continue }
+                for k in 0..xs.len() {
+                    reps.push(if k == 0 { 0 } else { 1 })
+                    defs.push(3)
+                    items.push(xs[k].clone())
+                }
+            } else {
+                reps.push(0)
+                defs.push(0)
+            }
+        }
+        put_levels(mut body, reps, 1)
+        put_levels(mut body, defs, 3)
+        for s in items {
+            let b: [u8] = s
+            put_u32(mut body, b.len())
+            for x in b { body.push(x) }
+        }
+        nvals = reps.len()
+    } else {
+        if needs_optional(c) {
+            let present: Vec<bool> = [!missing_at(c, i) for i in 0..c.len()]
+            put_def_levels(mut body, present)
+        }
+        put_plain(mut body, c)
     }
-    put_plain(mut body, c)
+    let packed = pq_compress(codec, body)?
     let page: Vec<u8> = []
     put_field_i32(mut page, 1, 0)
     put_field_i32(mut page, 2, body.len().to_i64())
-    put_field_i32(mut page, 3, body.len().to_i64())
+    put_field_i32(mut page, 3, packed.len().to_i64())
     page.push(12)
     put_varint(mut page, zigzag(5))
-    put_field_i32(mut page, 1, c.len().to_i64())
+    put_field_i32(mut page, 1, nvals.to_i64())
     put_field_i32(mut page, 2, 0)
     put_field_i32(mut page, 3, 3)
     put_field_i32(mut page, 4, 3)
     page.push(0)
     page.push(0)
-    for b in body { page.push(b) }
+    for b in packed { page.push(b) }
     move page
 }
 
@@ -164,10 +233,14 @@ priv fn encode_pairs(pairs: [(str, str)]) -> str {
 priv fn write_footer(rows: u64, chunks: [PQCol]) -> Vec<u8> {
     let out: Vec<u8> = []
     put_field_i32(mut out, 1, 1)
+    let schema_elems: u64 = 1
+    for ch in chunks { schema_elems = schema_elems + if ch.nested { 3 } else { 1 } }
     out.push(0x19)
-    put_list_head(mut out, chunks.len() + 1, 12)
+    put_list_head(mut out, schema_elems, 12)
     put_schema_root(mut out, chunks.len())
-    for ch in chunks { put_schema_leaf(mut out, ch) }
+    for ch in chunks {
+        if ch.nested { put_schema_list(mut out, ch) } else { put_schema_leaf(mut out, ch) }
+    }
     put_field_i64(mut out, 3, rows.to_i64())
     out.push(0x19)
     put_list_head(mut out, 1, 12)
@@ -202,6 +275,21 @@ priv fn put_schema_leaf(mut out: Vec<u8>, ch: PQCol) {
     put_field_str(mut out, 4, ch.name)
     out.push(0)
 }
+priv fn put_schema_list(mut out: Vec<u8>, ch: PQCol) {
+    put_field_i32(mut out, 3, 1)
+    put_field_str(mut out, 4, ch.name)
+    put_field_i32(mut out, 5, 1)
+    put_field_i32(mut out, 6, 3)
+    out.push(0)
+    put_field_i32(mut out, 3, 2)
+    put_field_str(mut out, 4, "list")
+    put_field_i32(mut out, 5, 1)
+    out.push(0)
+    put_field_i32(mut out, 1, 6)
+    put_field_i32(mut out, 3, 1)
+    put_field_str(mut out, 4, "element")
+    out.push(0)
+}
 priv fn pq_code(k: PQ) -> i64 { match k { .Bool => 0, .I32 => 1, .I64 => 2, .Double => 5, .Bytes => 6 } }
 priv fn pq_kind(code: i64) -> PQ { match code { 0 => .Bool, 1 => .I32, 5 => .Double, 6 => .Bytes, _ => .I64 } }
 
@@ -227,7 +315,7 @@ priv fn put_column_chunk(mut out: Vec<u8>, ch: PQCol) {
     put_varint(mut out, ch.name.len())
     let nb: [u8] = ch.name
     for x in nb { out.push(x) }
-    put_field_i32(mut out, 4, 0)
+    put_field_i32(mut out, 4, ch.codec)
     put_field_i64(mut out, 5, ch.n.to_i64())
     put_field_i64(mut out, 6, ch.size.to_i64())
     put_field_i64(mut out, 7, ch.size.to_i64())
@@ -256,37 +344,84 @@ priv fn read_footer(b: [u8]) -> (u64, Vec<PQCol>) fails { Error } {
         if cols[i].name.is_empty() && i < schema.len() { cols[i].name = schema[i].name.clone() }
         if i < schema.len() {
             cols[i].optional = schema[i].optional
+            cols[i].max_def = schema[i].max_def
+            cols[i].max_rep = schema[i].max_rep
+            cols[i].nested = schema[i].nested
+            if cols[i].name.is_empty() { cols[i].name = schema[i].name.clone() }
             if schema[i].kind != .I64 || cols[i].kind == .I64 { cols[i].kind = schema[i].kind }
+            if schema[i].nested { cols[i].name = schema[i].name.clone(); cols[i].dtype = "list" }
         }
         if dtypes.lookup(cols[i].name) is .Some(d) { cols[i].dtype = d.clone() }
         if extras.lookup(cols[i].name) is .Some(e) { cols[i].extra = e.clone() }
     }
     (rows, move cols)
 }
+priv struct SchemaEl { name: str, kind: PQ, repetition: i64, children: i64, converted: i64 }
+
 priv fn read_schema(mut c: Cur) -> Vec<PQCol> fails { Error } {
     let saved = c.last
     let (n, et) = read_list_head(mut c)?
     if et != 12 { fail Error.BadArgument { name: "parquet" } }
-    let out: Vec<PQCol> = []
-    for k in 0..n {
+    let elems: Vec<SchemaEl> = []
+    for _ in 0..n {
         c.last = 0
         let kind = PQ.I64
-        let optional = false
+        let repetition: i64 = 0
         let name = ""
         let children: i64 = 0
+        let converted: i64 = 0
         loop {
             let .Some(h) = next_field(mut c)? else { break }
             if h.0 == 1 { kind = pq_kind(read_i64(mut c, h.1)?) }
-            else if h.0 == 3 { optional = read_i64(mut c, h.1)? != 0 }
+            else if h.0 == 3 { repetition = read_i64(mut c, h.1)? }
             else if h.0 == 4 { name = read_str(mut c, h.1)? }
             else if h.0 == 5 { children = read_i64(mut c, h.1)? }
+            else if h.0 == 6 { converted = read_i64(mut c, h.1)? }
             else { skip_val(mut c, h.1)? }
         }
-        if k == 0 || children > 0 { continue }
-        out.push(PQCol { name: move name, kind, optional, offset: 0, size: 0, n: 0, dtype: "", extra: "" })
+        elems.push(SchemaEl { name: move name, kind, repetition, children, converted })
     }
     c.last = saved
+    if elems.is_empty() { return [] }
+    let out: Vec<PQCol> = []
+    let at: u64 = 1
+    while at < elems.len() {
+        let (next, cols) = schema_columns(elems, at, "", 0, 0)?
+        for col in cols { out.push(col.clone()) }
+        at = next
+    }
     move out
+}
+
+priv fn schema_columns(elems: [SchemaEl], at: u64, prefix: str, def: u64, rep: u64) -> (u64, Vec<PQCol>) fails { Error } {
+    if at >= elems.len() { fail Error.BadArgument { name: "parquet" } }
+    let el = elems[at]
+    let d = def + if el.repetition == 0 { 0 } else { 1 }
+    let r = rep + if el.repetition == 2 { 1 } else { 0 }
+    let path = if prefix.is_empty() { el.name.clone() } else { "$prefix.${el.name}" }
+    if el.children <= 0 {
+        let col = blank_col()
+        col.name = if prefix.is_empty() { el.name.clone() } else { prefix.clone() }
+        col.kind = el.kind
+        col.optional = el.repetition != 0
+        col.max_def = d
+        col.max_rep = r
+        col.nested = r > 0
+        if col.nested {
+            col.name = prefix.clone()
+            let .Some(dot) = (try { .Some(prefix.find(".")?) } catch { NotFound { .. } => .None }) else { return (at + 1, [col]) }
+            col.name = prefix[0..dot].clone()
+        }
+        return (at + 1, [col])
+    }
+    let out: Vec<PQCol> = []
+    let i = at + 1
+    for _ in 0..el.children {
+        let (next, cols) = schema_columns(elems, i, path, d, r)?
+        for col in cols { out.push(col.clone()) }
+        i = next
+    }
+    (i, move out)
 }
 priv fn read_kv(mut c: Cur, mut dtypes: Map<str, str>, mut extras: Map<str, str>) fails { Error } {
     let saved = c.last
@@ -344,7 +479,7 @@ priv fn read_chunks(mut c: Cur) -> Vec<PQCol> fails { Error } {
     let out: Vec<PQCol> = []
     for _ in 0..n {
         c.last = 0
-        let chunk = PQCol { name: "", kind: .Bytes, optional: false, offset: 0, size: 0, n: 0, dtype: "", extra: "" }
+        let chunk = blank_col()
         loop {
             let .Some(h) = next_field(mut c)? else { break }
             if h.0 == 2 { chunk.offset = read_i64(mut c, h.1)?.to_u64() }
@@ -363,13 +498,11 @@ priv fn read_meta(mut c: Cur, mut chunk: PQCol) fails { Error } {
         let .Some(h) = next_field(mut c)? else { break }
         if h.0 == 1 { chunk.kind = pq_kind(read_i64(mut c, h.1)?) }
         else if h.0 == 3 { chunk.name = read_path(mut c)? }
-        else if h.0 == 4 {
-            let codec = read_i64(mut c, h.1)?
-            if codec != 0 { fail Error.BadArgument { name: "parquet" } }
-        }
+        else if h.0 == 4 { chunk.codec = read_i64(mut c, h.1)? }
         else if h.0 == 5 { chunk.n = read_i64(mut c, h.1)?.to_u64() }
         else if h.0 == 6 { chunk.size = read_i64(mut c, h.1)?.to_u64() }
         else if h.0 == 9 { chunk.offset = read_i64(mut c, h.1)?.to_u64() }
+        else if h.0 == 11 { chunk.dict_offset = read_i64(mut c, h.1)?.to_u64() }
         else { skip_val(mut c, h.1)? }
     }
     if chunk.size == 0 { fail Error.BadArgument { name: "parquet" } }
@@ -387,22 +520,169 @@ priv fn read_path(mut c: Cur) -> str fails { Error } {
 }
 
 priv fn read_page(data: [u8], col: PQCol) -> Column fails { Error } {
-    if col.offset >= data.len() { fail Error.BadArgument { name: "parquet" } }
-    let cur = Cur { b: data, i: col.offset, last: 0 }
-    let body_at = skip_page_header(mut cur)?
+    let start = if col.dict_offset > 0 && col.dict_offset < col.offset { col.dict_offset } else { col.offset }
+    if start >= data.len() { fail Error.BadArgument { name: "parquet" } }
     let end = if col.size > 0 && col.offset + col.size <= data.len() { col.offset + col.size } else { data.len() }
-    if body_at > end { fail Error.BadArgument { name: "parquet" } }
-    let body = data[body_at..end]
-    let present: Vec<bool> = [true for _ in 0..col.n]
-    let at: u64 = 0
-    if col.optional {
-        if body.len() < 4 { fail Error.BadArgument { name: "parquet" } }
-        let nenc = get_u32(body, 0)
-        if 4 + nenc > body.len() { fail Error.BadArgument { name: "parquet" } }
-        present = read_def_levels(body[4..4 + nenc], col.n)?
-        at = 4 + nenc
+    let pos = start
+    let dict_ints: Vec<i64> = []
+    let dict_floats: Vec<f64> = []
+    let dict_words: Vec<str> = []
+    let dict_bools: Vec<bool> = []
+    let have_dict = false
+    let ints: Vec<i64> = []
+    let floats: Vec<f64> = []
+    let words: Vec<Option<str>> = []
+    let bools: Vec<bool> = []
+    let defs_all: Vec<u64> = []
+    let reps_all: Vec<u64> = []
+    let rows_needed = if col.nested { 0 } else { col.n }
+    let values_got: u64 = 0
+    while pos < end && (if col.nested { values_got < col.n } else { values_got < col.n }) {
+        let cur = Cur { b: data, i: pos, last: 0 }
+        let (ptype, raw, packed, body_at, encoding, nvals) = parse_page(mut cur)?
+        if body_at + packed > data.len() { fail Error.BadArgument { name: "parquet" } }
+        let body = pq_decompress(col.codec, data[body_at..body_at + packed], raw)?
+        pos = body_at + packed
+        if ptype == 2 {
+            let n = if nvals > 0 { nvals } else { 0 }
+            let decoded = decode_plain_values(col.kind, body, n)?
+            dict_ints = decoded.0; dict_floats = decoded.1; dict_words = decoded.2; dict_bools = decoded.3
+            have_dict = true
+            continue
+        }
+        if ptype != 0 && ptype != 3 { continue }
+        let at: u64 = 0
+        let reps: Vec<u64> = [0 for _ in 0..nvals]
+        let defs: Vec<u64> = [if col.max_def == 0 { 0 } else { col.max_def } for _ in 0..nvals]
+        if col.max_rep > 0 {
+            if body.len() < 4 { fail Error.BadArgument { name: "parquet" } }
+            let nenc = get_u32(body, 0)
+            if 4 + nenc > body.len() { fail Error.BadArgument { name: "parquet" } }
+            reps = read_levels(body[4..4 + nenc], nvals, col.max_rep)?
+            at = 4 + nenc
+        }
+        if col.max_def > 0 {
+            if body.len() < at + 4 { fail Error.BadArgument { name: "parquet" } }
+            let nenc = get_u32(body, at)
+            if at + 4 + nenc > body.len() { fail Error.BadArgument { name: "parquet" } }
+            defs = read_levels(body[at + 4..at + 4 + nenc], nvals, col.max_def)?
+            at = at + 4 + nenc
+        }
+        let present_n: u64 = 0
+        for d in defs { if d == col.max_def || (col.max_def == 0) { present_n = present_n + 1 } }
+        if col.max_def == 0 { present_n = nvals }
+        if encoding == 2 || encoding == 8 {
+            let idx = dict_indices(body[at..], present_n)?
+            if !have_dict { fail Error.BadArgument { name: "parquet" } }
+            push_dict(col.kind, idx, dict_ints, dict_floats, dict_words, dict_bools, mut ints, mut floats, mut words, mut bools, defs, col.max_def)?
+        } else {
+            push_plain(col.kind, body[at..], defs, col.max_def, mut ints, mut floats, mut words, mut bools)?
+        }
+        for d in defs { defs_all.push(d) }
+        for r in reps { reps_all.push(r) }
+        values_got = values_got + nvals
+        let _ = rows_needed
     }
-    decode_plain(col, body[at..], present)?
+    if col.nested { return nest_list(words, defs_all, reps_all, col.max_def)? }
+    column_from_pages(col, ints, floats, words, bools, defs_all)?
+}
+
+priv fn parse_page(mut c: Cur) -> (i64, u64, u64, u64, i64, u64) fails { Error } {
+    let ptype: i64 = 0
+    let raw: u64 = 0
+    let packed: u64 = 0
+    let encoding: i64 = 0
+    let nvals: u64 = 0
+    loop {
+        let .Some(h) = next_field(mut c)? else { break }
+        if h.0 == 1 { ptype = read_i64(mut c, h.1)? }
+        else if h.0 == 2 { raw = read_i64(mut c, h.1)?.to_u64() }
+        else if h.0 == 3 { packed = read_i64(mut c, h.1)?.to_u64() }
+        else if h.0 == 5 || h.0 == 7 || h.0 == 8 {
+            let saved = c.last
+            c.last = 0
+            loop {
+                let .Some(g) = next_field(mut c)? else { break }
+                if g.0 == 1 { nvals = read_i64(mut c, g.1)?.to_u64() }
+                else if g.0 == 2 && h.0 != 8 { encoding = read_i64(mut c, g.1)? }
+                else if g.0 == 4 && h.0 == 8 { encoding = read_i64(mut c, g.1)? }
+                else { skip_val(mut c, g.1)? }
+            }
+            c.last = saved
+        } else { skip_val(mut c, h.1)? }
+    }
+    (ptype, raw, packed, c.i, encoding, nvals)
+}
+
+priv fn push_plain(kind: PQ, body: [u8], defs: [u64], max_def: u64, mut ints: Vec<i64>, mut floats: Vec<f64>, mut words: Vec<Option<str>>, mut bools: Vec<bool>) fails { Error } {
+    let present_n: u64 = 0
+    for d in defs { if max_def == 0 || d == max_def { present_n = present_n + 1 } }
+    let decoded = decode_plain_values(kind, body, present_n)?
+    let k: u64 = 0
+    for d in defs {
+        let here = max_def == 0 || d == max_def
+        match kind {
+            .Bool => { bools.push(if here { decoded.3[k] } else { false }); if here { k = k + 1 } }
+            .I32 | .I64 => { ints.push(if here { decoded.0[k] } else { 0 }); if here { k = k + 1 } }
+            .Double => { floats.push(if here { decoded.1[k] } else { std.f64.NAN }); if here { k = k + 1 } }
+            .Bytes => { words.push(if here { Option.Some(decoded.2[k].clone()) } else { Option.None }); if here { k = k + 1 } }
+        }
+    }
+}
+
+priv fn push_dict(kind: PQ, idx: [u64], dict_ints: [i64], dict_floats: [f64], dict_words: [str], dict_bools: [bool], mut ints: Vec<i64>, mut floats: Vec<f64>, mut words: Vec<Option<str>>, mut bools: Vec<bool>, defs: [u64], max_def: u64) fails { Error } {
+    let k: u64 = 0
+    for d in defs {
+        let here = max_def == 0 || d == max_def
+        if !here {
+            match kind {
+                .Bool => bools.push(false),
+                .I32 | .I64 => ints.push(0),
+                .Double => floats.push(std.f64.NAN),
+                .Bytes => words.push(.None),
+            }
+            continue
+        }
+        if k >= idx.len() { fail Error.BadArgument { name: "parquet" } }
+        let i = idx[k]
+        k = k + 1
+        match kind {
+            .Bool => { if i >= dict_bools.len() { fail Error.BadArgument { name: "parquet" } }; bools.push(dict_bools[i]) }
+            .I32 | .I64 => { if i >= dict_ints.len() { fail Error.BadArgument { name: "parquet" } }; ints.push(dict_ints[i]) }
+            .Double => { if i >= dict_floats.len() { fail Error.BadArgument { name: "parquet" } }; floats.push(dict_floats[i]) }
+            .Bytes => { if i >= dict_words.len() { fail Error.BadArgument { name: "parquet" } }; words.push(.Some(dict_words[i].clone())) }
+        }
+    }
+}
+
+priv fn nest_list(words: [Option<str>], defs: [u64], reps: [u64], max_def: u64) -> Column fails { Error } {
+    let out: Vec<Option<Vec<str>>> = []
+    let cur: Vec<str> = []
+    let started = false
+    let row_null = false
+    for i in 0..defs.len() {
+        if i == 0 || (i < reps.len() && reps[i] == 0) {
+            if started { out.push(if row_null { Option.None } else { Option.Some(cur.clone()) }) }
+            cur = []
+            started = true
+            row_null = defs[i] == 0
+        }
+        if defs[i] == max_def && i < words.len() {
+            if words[i] is .Some(s) { cur.push(s.clone()) }
+        }
+    }
+    if started { out.push(if row_null { Option.None } else { Option.Some(cur.clone()) }) }
+    Column.List(move out)
+}
+
+priv fn column_from_pages(col: PQCol, ints: [i64], floats: [f64], words: [Option<str>], bools: [bool], defs: [u64]) -> Column fails { Error } {
+    let present: Vec<bool> = [if col.max_def == 0 { true } else { d == col.max_def } for d in defs]
+    match col.kind {
+        .Bool => Column.Bool(bools.to_vec()),
+        .I32 | .I64 => restore_int(col, ints, present)?,
+        .Double => Column.F64(floats.to_vec()),
+        .Bytes => restore_text(col, words)?,
+    }
 }
 priv fn read_def_levels(enc: [u8], n: u64) -> Vec<bool> fails { Error } {
     let out: Vec<bool> = []

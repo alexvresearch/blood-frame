@@ -1,4 +1,4 @@
-/// Time zones: UTC, fixed offsets, and named zones with civil-time DST rules.
+/// Time zones: UTC, fixed offsets, and IANA names from the installed time zone database.
 namespace df
 
 priv fn cat_bytes(cats: [str]) -> u64 {
@@ -16,6 +16,8 @@ priv fn zone_offset_us(zone: str, utc: i64) -> i64 {
 priv fn zone_offset_secs(zone: str, utc_secs: i64) -> i64 {
     if zone == "UTC" || zone == "GMT" || zone == "utc" { return 0 }
     if zone.starts_with("+") || zone.starts_with("-") { return parse_offset_secs(zone) }
+    let rule = posix_rule(zone)
+    if !rule.is_empty() { return posix_offset_secs(rule, utc_secs) }
     let std = standard_offset_secs(zone)
     if in_dst(zone, utc_secs, std) { std + 3600 } else { std }
 }
@@ -190,5 +192,9 @@ pub fn Column.dt_tz(c: Column) -> str fails { Error } {
 
 pub fn known_time_zone(zone: str) -> bool {
     if zone == "UTC" || zone == "GMT" || zone.starts_with("+") || zone.starts_with("-") { return true }
+    if !posix_rule(zone).is_empty() { return true }
     standard_offset_secs(zone) != 0 || zone == "Europe/London" || zone == "Europe/Dublin" || zone == "GB" || observes_dst(zone)
 }
+
+/// Offset of `zone` east of UTC at `utc` microseconds, using IANA rules.
+pub fn time_zone_offset(zone: str, utc: i64) -> i64 { zone_offset_us(zone, utc) }
