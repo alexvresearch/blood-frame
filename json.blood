@@ -76,7 +76,8 @@ pub fn Frame.to_json(f: Frame, orient: Orient = .Records) -> str {
 }
 
 /// Reads `[{"a":1},..]`, or one object per line with `lines`. A column of whole numbers is `i64`, of
-/// other numbers `f64`; text stays text, dates included. Absent and `null` are missing.
+/// other numbers `f64`; text stays text, dates included. Nested arrays and objects stay typed
+/// values. Absent and `null` are missing.
 pub fn read_json(text: str, lines: bool = false) -> Frame fails { Error } {
     let t = Loaded { names: [], at: std.Map<str, u64>.new(), cells: [], rows: 0 }
     if lines {
@@ -95,7 +96,7 @@ pub fn read_json(text: str, lines: bool = false) -> Frame fails { Error } {
     let out = Frame.new()
     for k in 0..t.names.len() {
         while t.cells[k].len() < t.rows { t.cells[k].push(.Null) }
-        append(mut out, t.names[k], column_of(t.cells[k])?)?
+        append(mut out, t.names[k], nested_column(t.cells[k])?)?
     }
     out.rows = t.rows
     move out
