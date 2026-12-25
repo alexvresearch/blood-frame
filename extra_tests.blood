@@ -200,3 +200,22 @@ test "hash merge and unique ints keep pandas row order" {
     assert joined.column("k")? == Column.I64([1, 2, 2])
     assert joined.column("v_y")? == Column.I64([10, 20, 30])
 }
+
+test "frame reductions and column math match pandas shapes" {
+    let f = Frame.new().with("x", .I64([1, 3, 2]))?.with("y", .F64([4.0, 1.0, 2.0]))?
+    let s = f.sum()?
+    let xs = s.numbers("x")?
+    let ys = s.numbers("y")?
+    assert xs[0] == 6.0 && ys[0] == 7.0
+    let m = f.mean()?
+    assert m.numbers("x")?[0] == 2.0
+    assert f.idxmin()?.column("y")? == Column.I64([1])
+    assert f.idxmax()?.column("x")? == Column.I64([1])
+    let clipped = f.clip(2.0, 3.0)?
+    assert clipped.numbers("x")? == [2.0, 3.0, 2.0]
+    let shifted = f.shift(1)?
+    let sx = shifted.numbers("x")?
+    assert sx[0] != sx[0] && sx[1] == 1.0
+    let added = f.assign("z", .I64([9, 8, 7]))?
+    assert added.column("z")? == Column.I64([9, 8, 7])
+}

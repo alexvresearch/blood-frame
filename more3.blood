@@ -194,3 +194,124 @@ pub fn Column.dt_dst(c: Column) -> Vec<bool> fails { Error } {
     }
     move out
 }
+
+/// One-row table of a column reduction over numeric columns.
+priv fn Frame.reduce_num(f: Frame, how: str) -> Frame fails { Error } {
+    let out = Frame.new()
+    for name in numeric_names(f) {
+        let c = f.column(name)?
+        let v = if how == "sum" { c.sum()? } else if how == "mean" { c.mean()? } else if how == "min" { c.min()? } else if how == "max" { c.max()? } else if how == "std" { c.std()? } else if how == "var" { c.var()? } else if how == "median" { c.median()? } else if how == "prod" { c.prod()? } else { fail Error.BadArgument { name: "how" } }
+        append(mut out, name, Column.F64([v]))?
+    }
+    move out
+}
+pub fn Frame.sum(f: Frame) -> Frame fails { Error } { f.reduce_num("sum")? }
+pub fn Frame.mean(f: Frame) -> Frame fails { Error } { f.reduce_num("mean")? }
+pub fn Frame.min(f: Frame) -> Frame fails { Error } { f.reduce_num("min")? }
+pub fn Frame.max(f: Frame) -> Frame fails { Error } { f.reduce_num("max")? }
+pub fn Frame.std(f: Frame) -> Frame fails { Error } { f.reduce_num("std")? }
+pub fn Frame.var(f: Frame) -> Frame fails { Error } { f.reduce_num("var")? }
+pub fn Frame.median(f: Frame) -> Frame fails { Error } { f.reduce_num("median")? }
+pub fn Frame.prod(f: Frame) -> Frame fails { Error } { f.reduce_num("prod")? }
+
+/// True when every value in the column is true or nonzero. Missing numbers are skipped.
+pub fn Column.all(c: Column) -> bool fails { Error } {
+    if c is .Bool(v) { for x in v { if !x { return false } }; return true }
+    for x in present(c)? { if x == 0.0 { return false } }
+    true
+}
+/// True when any value in the column is true or nonzero.
+pub fn Column.any(c: Column) -> bool fails { Error } {
+    if c is .Bool(v) { for x in v { if x { return true } }; return false }
+    for x in present(c)? { if x != 0.0 { return true } }
+    false
+}
+pub fn Frame.all(f: Frame) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() { append(mut out, f.names[i].clone(), Column.Bool([f.cols[i].all()?]))? }
+    move out
+}
+pub fn Frame.any(f: Frame) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() { append(mut out, f.names[i].clone(), Column.Bool([f.cols[i].any()?]))? }
+    move out
+}
+
+pub fn Frame.abs(f: Frame) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        append(mut out, f.names[i].clone(), if f.cols[i].numbers().is_some() { f.cols[i].abs()? } else { f.cols[i].clone() })?
+    }
+    move out
+}
+pub fn Frame.round(f: Frame, decimals: u64 = 0) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        append(mut out, f.names[i].clone(), if f.cols[i].numbers().is_some() { f.cols[i].round(decimals)? } else { f.cols[i].clone() })?
+    }
+    move out
+}
+pub fn Frame.clip(f: Frame, lower: f64, upper: f64) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        append(mut out, f.names[i].clone(), if f.cols[i].numbers().is_some() { f.cols[i].clip(lower, upper)? } else { f.cols[i].clone() })?
+    }
+    move out
+}
+pub fn Frame.shift(f: Frame, periods: i64 = 1) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() { append(mut out, f.names[i].clone(), f.cols[i].shift(periods)?)? }
+    move out
+}
+pub fn Frame.cumsum(f: Frame) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        append(mut out, f.names[i].clone(), if f.cols[i].numbers().is_some() { f.cols[i].cumsum()? } else { f.cols[i].clone() })?
+    }
+    move out
+}
+pub fn Frame.diff(f: Frame, periods: i64 = 1) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        append(mut out, f.names[i].clone(), if f.cols[i].numbers().is_some() { f.cols[i].diff(periods)? } else { f.cols[i].clone() })?
+    }
+    move out
+}
+pub fn Frame.pct_change(f: Frame, periods: i64 = 1) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        append(mut out, f.names[i].clone(), if f.cols[i].numbers().is_some() { f.cols[i].pct_change(periods)? } else { f.cols[i].clone() })?
+    }
+    move out
+}
+
+pub fn Frame.idxmin(f: Frame) -> Frame fails { Error } {
+    let out = Frame.new()
+    for name in numeric_names(f) {
+        let .Some(i) = f.column(name)?.idxmin() else { append(mut out, name, Column.F64([std.f64.NAN]))?; continue }
+        append(mut out, name, Column.I64([i.to_i64()]))?
+    }
+    move out
+}
+pub fn Frame.idxmax(f: Frame) -> Frame fails { Error } {
+    let out = Frame.new()
+    for name in numeric_names(f) {
+        let .Some(i) = f.column(name)?.idxmax() else { append(mut out, name, Column.F64([std.f64.NAN]))?; continue }
+        append(mut out, name, Column.I64([i.to_i64()]))?
+    }
+    move out
+}
+pub fn Frame.quantile(f: Frame, q: f64 = 0.5) -> Frame fails { Error } {
+    let out = Frame.new()
+    for name in numeric_names(f) { append(mut out, name, Column.F64([f.column(name)?.quantile(q)?]))? }
+    move out
+}
+/// Adds or replaces a column (`DataFrame.assign` of one name).
+pub fn Frame.assign(move f: Frame, name: str, move col: Column) -> Frame fails { Error } {
+    if has(f.names, name) {
+        let out = f.clone()
+        out.cols[index_of(out, name)?] = col
+        return move out
+    }
+    f.with(name, col)?
+}
