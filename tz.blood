@@ -16,6 +16,7 @@ priv fn zone_offset_us(zone: str, utc: i64) -> i64 {
 priv fn zone_offset_secs(zone: str, utc_secs: i64) -> i64 {
     if zone == "UTC" || zone == "GMT" || zone == "utc" { return 0 }
     if zone.starts_with("+") || zone.starts_with("-") { return parse_offset_secs(zone) }
+    if hist_index(zone) is .Some(zi) { return hist_offset_secs(zone, zi, utc_secs) }
     let rule = posix_rule(zone)
     if !rule.is_empty() { return posix_offset_secs(rule, utc_secs) }
     let std = standard_offset_secs(zone)

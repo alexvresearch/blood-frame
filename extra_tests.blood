@@ -113,6 +113,23 @@ test "iana zones cover tokyo and new york daylight time" {
     assert k.utc[0] == winter - (5 * HOUR + 30 * MINUTE)
 }
 
+test "new york offsets follow the 2006 and 1918 timezone history" {
+    let march = timestamp(2006, 3, 15, 12, 0, 0) ?? 0
+    let april = timestamp(2006, 4, 3, 12, 0, 0) ?? 0
+    let war = timestamp(1918, 3, 31, 12, 0, 0) ?? 0
+    let ny_m = Column.Time([march]).tz_localize("America/New_York")?
+    let ny_a = Column.Time([april]).tz_localize("America/New_York")?
+    let ny_w = Column.Time([war]).tz_localize("America/New_York")?
+    let .Tz(m) = ny_m else { return }
+    let .Tz(a) = ny_a else { return }
+    let .Tz(w) = ny_w else { return }
+    assert m.utc[0] == march + 5 * HOUR
+    assert a.utc[0] == april + 4 * HOUR
+    assert w.utc[0] == war + 4 * HOUR
+    assert time_zone_offset("America/New_York", m.utc[0]) == -5 * HOUR
+    assert time_zone_offset("America/New_York", a.utc[0]) == -4 * HOUR
+}
+
 test "parquet codecs and nested lists round trip" {
     let f = Frame.new()
         .with("i", .I64([1, 2, 3]))?
