@@ -33,7 +33,7 @@ pub fn Frame.to_parquet(f: Frame) -> Vec<u8> {
     try { f.to_parquet_codec("uncompressed")? } catch { _ => [] }
 }
 
-/// Writes Parquet with codec `uncompressed`, `snappy`, `gzip`, or `zstd`.
+/// Writes Parquet with codec `uncompressed`, `snappy`, `gzip`, `lzo`, `lz4`, `zstd`, or `lz4_raw`.
 pub fn Frame.to_parquet_codec(f: Frame, codec: str) -> Vec<u8> fails { Error } {
     let code = pq_codec_code(codec)?
     let out: Vec<u8> = []

@@ -1,0 +1,185 @@
+/// LZO1X used by Parquet `lzo`. Hadoop frames each block with big-endian sizes.
+namespace df
+
+priv fn lzo_decompress(src: [u8], want: u64) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = Vec.with_capacity<u8>(if want == 0 { src.len() * 2 } else { want })
+    let ip: u64 = 0
+    if src.is_empty() { fail Error.BadArgument { name: "lzo" } }
+    let t = src[ip].to_u64()
+    if t > 17 {
+        ip = ip + 1
+        let n = t - 17
+        if ip + n > src.len() { fail Error.BadArgument { name: "lzo" } }
+        for i in 0..n { out.push(src[ip + i]) }
+        ip = ip + n
+        if n < 4 { t = src[ip].to_u64(); ip = ip + 1 } else { t = 0 }
+    }
+    loop {
+        if t == 0 {
+            if ip >= src.len() { fail Error.BadArgument { name: "lzo" } }
+            t = src[ip].to_u64()
+            ip = ip + 1
+        }
+        if t >= 16 {
+            // match
+        } else {
+            let n = if t == 0 {
+                let extra: u64 = 0
+                while ip < src.len() && src[ip] == 0 { extra = extra + 255; ip = ip + 1 }
+                if ip >= src.len() { fail Error.BadArgument { name: "lzo" } }
+                extra = extra + src[ip].to_u64()
+                ip = ip + 1
+                extra + 15
+            } else { t }
+            let copy = n + 3
+            if ip + copy > src.len() { fail Error.BadArgument { name: "lzo" } }
+            for i in 0..copy { out.push(src[ip + i]) }
+            ip = ip + copy
+            if ip >= src.len() { fail Error.BadArgument { name: "lzo" } }
+            t = src[ip].to_u64()
+            ip = ip + 1
+            if t < 16 {
+                if ip >= src.len() { fail Error.BadArgument { name: "lzo" } }
+                let dist = 2049 + (t << 2) + (src[ip].to_u64() >> 2)
+                ip = ip + 1
+                lzo_copy(mut out, dist, 3)?
+                t = (src[ip - 1] & 3).to_u64()
+                if t > 0 {
+                    if ip + t > src.len() { fail Error.BadArgument { name: "lzo" } }
+                    for i in 0..t { out.push(src[ip + i]) }
+                    ip = ip + t
+                    if ip >= src.len() { break }
+                    t = src[ip].to_u64()
+                    ip = ip + 1
+                } else { t = 0 }
+                continue
+            }
+        }
+        if t >= 64 {
+            if ip >= src.len() { fail Error.BadArgument { name: "lzo" } }
+            let dist = 1 + ((t >> 2) & 7) + (src[ip].to_u64() << 3)
+            ip = ip + 1
+            let n = (t >> 5) + 1
+            lzo_copy(mut out, dist, n)?
+            t = (src[ip - 1] & 3).to_u64()
+        } else if t >= 32 {
+            let n0 = t & 31
+            let n = if n0 == 0 {
+                let extra: u64 = 0
+                while ip < src.len() && src[ip] == 0 { extra = extra + 255; ip = ip + 1 }
+                if ip >= src.len() { fail Error.BadArgument { name: "lzo" } }
+                extra = extra + src[ip].to_u64()
+                ip = ip + 1
+                extra + 31
+            } else { n0 }
+            if ip + 2 > src.len() { fail Error.BadArgument { name: "lzo" } }
+            let dist = 1 + (src[ip].to_u64() >> 2) + (src[ip + 1].to_u64() << 6)
+            let trail = (src[ip] & 3).to_u64()
+            ip = ip + 2
+            lzo_copy(mut out, dist, n + 2)?
+            t = trail
+        } else if t >= 16 {
+            let n0 = t & 7
+            let n = if n0 == 0 {
+                let extra: u64 = 0
+                while ip < src.len() && src[ip] == 0 { extra = extra + 255; ip = ip + 1 }
+                if ip >= src.len() { fail Error.BadArgument { name: "lzo" } }
+                extra = extra + src[ip].to_u64()
+                ip = ip + 1
+                extra + 7
+            } else { n0 }
+            if ip + 2 > src.len() { fail Error.BadArgument { name: "lzo" } }
+            let dist = 16384 + ((t & 8) << 11) + (src[ip].to_u64() >> 2) + (src[ip + 1].to_u64() << 6)
+            let trail = (src[ip] & 3).to_u64()
+            ip = ip + 2
+            if dist == 16384 { break }
+            lzo_copy(mut out, dist, n + 2)?
+            t = trail
+        } else {
+            if ip >= src.len() { fail Error.BadArgument { name: "lzo" } }
+            let dist = 1 + (t << 2) + (src[ip].to_u64() >> 2)
+            let trail = (src[ip] & 3).to_u64()
+            ip = ip + 1
+            lzo_copy(mut out, dist, 2)?
+            t = trail
+        }
+        if t > 0 {
+            if ip + t > src.len() { fail Error.BadArgument { name: "lzo" } }
+            for i in 0..t { out.push(src[ip + i]) }
+            ip = ip + t
+            if ip >= src.len() { break }
+            t = src[ip].to_u64()
+            ip = ip + 1
+        } else if ip >= src.len() { break }
+        if want > 0 && out.len() > want { fail Error.BadArgument { name: "lzo" } }
+    }
+    if want > 0 && out.len() != want { fail Error.BadArgument { name: "lzo" } }
+    move out
+}
+
+priv fn lzo_copy(mut out: Vec<u8>, dist: u64, n: u64) fails { Error } {
+    if dist == 0 || dist > out.len() { fail Error.BadArgument { name: "lzo" } }
+    for _ in 0..n { out.push(out[out.len() - dist]) }
+}
+
+priv fn lzo_hadoop_decompress(src: [u8], want: u64) -> Vec<u8> fails { Error } {
+    if src.len() >= 8 {
+        let out: Vec<u8> = []
+        let at: u64 = 0
+        let ok = true
+        while at < src.len() {
+            if at + 8 > src.len() { ok = false; break }
+            let raw = lz4_be32(src, at)
+            let packed = lz4_be32(src, at + 4)
+            at = at + 8
+            if packed == 0 || at + packed > src.len() { ok = false; break }
+            let block = try { lzo_decompress(src[at..at + packed], raw)? } catch { _ => { ok = false; break } }
+            for b in block { out.push(b) }
+            at = at + packed
+        }
+        if ok && (want == 0 || out.len() == want) { return move out }
+    }
+    lzo_decompress(src, want)?
+}
+
+/// Literal-only LZO1X. Enough for a round trip; matches are left to other writers.
+priv fn lzo_compress(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let n = src.len()
+    if n == 0 {
+        out.push(17); out.push(0); out.push(0)
+        return move out
+    }
+    let first = if n <= 238 { n } else { if n - 238 >= 4 { 238 } else { n - 4 } }
+    if first > 0 && first <= 238 && (n <= 238 || first >= 4) {
+        out.push((17 + first).to_u8())
+        for i in 0..first { out.push(src[i]) }
+    }
+    let at = first
+    while at < n {
+        let left = n - at
+        if left < 4 { break }
+        if left <= 18 {
+            out.push((left - 3).to_u8())
+        } else {
+            out.push(0)
+            let extra = left - 18
+            let z = extra
+            while z > 255 { out.push(0); z = z - 255 }
+            out.push(z.to_u8())
+        }
+        for i in 0..left { out.push(src[at + i]) }
+        at = n
+    }
+    out.push(17); out.push(0); out.push(0)
+    move out
+}
+
+priv fn lzo_hadoop_compress(src: [u8]) -> Vec<u8> {
+    let packed = lzo_compress(src)
+    let out: Vec<u8> = []
+    lz4_put_be32(mut out, src.len())
+    lz4_put_be32(mut out, packed.len())
+    for b in packed { out.push(b) }
+    move out
+}

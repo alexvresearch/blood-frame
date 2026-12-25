@@ -135,7 +135,7 @@ test "parquet codecs and nested lists round trip" {
         .with("i", .I64([1, 2, 3]))?
         .with("s", .Str([.Some("a"), .None, .Some("c")]))?
         .with("tags", list_column([.Some(["x", "y"]), .None, .Some([])]))?
-    for codec in ["uncompressed", "snappy", "gzip", "zstd"] {
+    for codec in ["uncompressed", "snappy", "gzip", "lzo", "lz4", "zstd", "lz4_raw"] {
         let pq = read_parquet(f.to_parquet_codec(codec)?)?
         assert pq.column("i")? == Column.I64([1, 2, 3])
         assert pq.column("s")? == Column.Str([.Some("a"), .None, .Some("c")])

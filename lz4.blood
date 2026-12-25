@@ -1,0 +1,147 @@
+/// LZ4 block compression used by Parquet `lz4` and `lz4_raw`.
+namespace df
+
+priv fn lz4_decompress(src: [u8], want: u64) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = Vec.with_capacity<u8>(want)
+    let at: u64 = 0
+    while at < src.len() {
+        let token = src[at]
+        at = at + 1
+        let lit = (token >> 4).to_u64()
+        if lit == 15 {
+            loop {
+                if at >= src.len() { fail Error.BadArgument { name: "lz4" } }
+                let extra = src[at]
+                at = at + 1
+                lit = lit + extra.to_u64()
+                if extra != 255 { break }
+            }
+        }
+        if at + lit > src.len() { fail Error.BadArgument { name: "lz4" } }
+        for i in 0..lit { out.push(src[at + i]) }
+        at = at + lit
+        if at >= src.len() { break }
+        if at + 2 > src.len() { fail Error.BadArgument { name: "lz4" } }
+        let offset = src[at].to_u64() | (src[at + 1].to_u64() << 8)
+        at = at + 2
+        if offset == 0 || offset > out.len() { fail Error.BadArgument { name: "lz4" } }
+        let mlen = (token & 15).to_u64() + 4
+        if (token & 15) == 15 {
+            loop {
+                if at >= src.len() { fail Error.BadArgument { name: "lz4" } }
+                let extra = src[at]
+                at = at + 1
+                mlen = mlen + extra.to_u64()
+                if extra != 255 { break }
+            }
+        }
+        for _ in 0..mlen { out.push(out[out.len() - offset]) }
+        if want > 0 && out.len() > want { fail Error.BadArgument { name: "lz4" } }
+    }
+    if want > 0 && out.len() != want { fail Error.BadArgument { name: "lz4" } }
+    move out
+}
+
+priv fn lz4_compress(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let n = src.len()
+    if n == 0 { return move out }
+    let table: Vec<u64> = [u64.MAX for _ in 0..4096]
+    let anchor: u64 = 0
+    let i: u64 = 0
+    while i + 12 <= n {
+        let h = lz4_hash(src, i)
+        let prev = table[h]
+        table[h] = i
+        if prev != u64.MAX && i - prev <= 65535 && src[prev] == src[i] && src[prev + 1] == src[i + 1] && src[prev + 2] == src[i + 2] && src[prev + 3] == src[i + 3] {
+            let mlen: u64 = 4
+            while i + mlen < n - 5 && src[prev + mlen] == src[i + mlen] { mlen = mlen + 1 }
+            lz4_put_seq(mut out, src[anchor..i], src, i - prev, mlen)
+            i = i + mlen
+            anchor = i
+        } else {
+            i = i + 1
+        }
+    }
+    lz4_put_last(mut out, src[anchor..n])
+    move out
+}
+
+priv fn lz4_hash(src: [u8], i: u64) -> u64 {
+    let v = src[i].to_u64() | (src[i + 1].to_u64() << 8) | (src[i + 2].to_u64() << 16) | (src[i + 3].to_u64() << 24)
+    ((v * 2654435761) >> 20) & 4095
+}
+
+priv fn lz4_put_len(mut out: Vec<u8>, n: u64) {
+    let left = n
+    while left >= 255 { out.push(255); left = left - 255 }
+    out.push(left.to_u8())
+}
+
+priv fn lz4_put_seq(mut out: Vec<u8>, lit: [u8], src: [u8], offset: u64, mlen: u64) {
+    let lit_n = lit.len()
+    let match_n = mlen - 4
+    let token_lit = if lit_n >= 15 { 15 } else { lit_n }
+    let token_m = if match_n >= 15 { 15 } else { match_n }
+    out.push(((token_lit << 4) | token_m).to_u8())
+    if lit_n >= 15 { lz4_put_len(mut out, lit_n - 15) }
+    for b in lit { out.push(b) }
+    out.push((offset & 255).to_u8())
+    out.push(((offset >> 8) & 255).to_u8())
+    if match_n >= 15 { lz4_put_len(mut out, match_n - 15) }
+    let _ = src
+}
+
+priv fn lz4_put_last(mut out: Vec<u8>, lit: [u8]) {
+    let lit_n = lit.len()
+    let token_lit = if lit_n >= 15 { 15 } else { lit_n }
+    out.push((token_lit << 4).to_u8())
+    if lit_n >= 15 { lz4_put_len(mut out, lit_n - 15) }
+    for b in lit { out.push(b) }
+}
+
+/// Hadoop LZ4: repeating big-endian uncompressed and compressed sizes, then an LZ4 block.
+priv fn lz4_hadoop_decompress(src: [u8], want: u64) -> Vec<u8> fails { Error } {
+    if src.len() >= 8 {
+        let out: Vec<u8> = []
+        let at: u64 = 0
+        let ok = true
+        while at < src.len() {
+            if at + 8 > src.len() { ok = false; break }
+            let raw = lz4_be32(src, at)
+            let packed = lz4_be32(src, at + 4)
+            at = at + 8
+            if packed == 0 || at + packed > src.len() { ok = false; break }
+            let block = try { lz4_decompress(src[at..at + packed], raw)? } catch { _ => { ok = false; break } }
+            for b in block { out.push(b) }
+            at = at + packed
+        }
+        if ok && (want == 0 || out.len() == want) { return move out }
+    }
+    if src.len() >= 4 {
+        let raw = lz4_be32(src, 0)
+        if raw == want || want == 0 {
+            return lz4_decompress(src[4..], if want == 0 { raw } else { want })?
+        }
+    }
+    lz4_decompress(src, want)?
+}
+
+priv fn lz4_hadoop_compress(src: [u8]) -> Vec<u8> {
+    let packed = lz4_compress(src)
+    let out: Vec<u8> = []
+    lz4_put_be32(mut out, src.len())
+    lz4_put_be32(mut out, packed.len())
+    for b in packed { out.push(b) }
+    move out
+}
+
+priv fn lz4_be32(b: [u8], at: u64) -> u64 {
+    (b[at].to_u64() << 24) | (b[at + 1].to_u64() << 16) | (b[at + 2].to_u64() << 8) | b[at + 3].to_u64()
+}
+priv fn lz4_put_be32(mut out: Vec<u8>, x: u64) {
+    out.push(((x >> 24) & 255).to_u8())
+    out.push(((x >> 16) & 255).to_u8())
+    out.push(((x >> 8) & 255).to_u8())
+    out.push((x & 255).to_u8())
+}

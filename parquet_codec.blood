@@ -6,7 +6,10 @@ priv fn pq_codec_code(name: str) -> i64 fails { Error } {
         "" | "none" | "uncompressed" => 0,
         "snappy" => 1,
         "gzip" => 2,
+        "lzo" => 3,
+        "lz4" => 5,
         "zstd" => 6,
+        "lz4_raw" | "lz4raw" => 7,
         _ => fail Error.BadArgument { name: "codec" },
     }
 }
@@ -16,7 +19,10 @@ priv fn pq_compress(codec: i64, body: [u8]) -> Vec<u8> fails { Error } {
         0 => [b for b in body],
         1 => snappy_compress(body),
         2 => std.compress.gzip.compress(body),
+        3 => lzo_hadoop_compress(body),
+        5 => lz4_hadoop_compress(body),
         6 => std.compress.zstd.compress(body),
+        7 => lz4_compress(body),
         _ => fail Error.BadArgument { name: "codec" },
     }
 }
@@ -26,7 +32,10 @@ priv fn pq_decompress(codec: i64, body: [u8], raw: u64) -> Vec<u8> fails { Error
         0 => [b for b in body],
         1 => snappy_decompress(body)?,
         2 => try { std.compress.gzip.decompress(body, std.num.max(raw, 1))? } catch { _ => fail Error.BadArgument { name: "gzip" } },
+        3 => lzo_hadoop_decompress(body, raw)?,
+        5 => lz4_hadoop_decompress(body, raw)?,
         6 => try { std.compress.zstd.decompress(body, std.num.max(raw, 1))? } catch { _ => fail Error.BadArgument { name: "zstd" } },
+        7 => lz4_decompress(body, raw)?,
         _ => fail Error.BadArgument { name: "codec" },
     }
 }
