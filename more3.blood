@@ -315,3 +315,70 @@ pub fn Frame.assign(move f: Frame, name: str, move col: Column) -> Frame fails {
     }
     f.with(name, col)?
 }
+
+/// Non-null counts, one row (`DataFrame.count`).
+pub fn Frame.count(f: Frame) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() { append(mut out, f.names[i].clone(), Column.I64([f.cols[i].count().to_i64()]))? }
+    move out
+}
+
+/// True where a value is missing (`DataFrame.isna`).
+pub fn Frame.isna(f: Frame) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() { append(mut out, f.names[i].clone(), Column.Bool(f.cols[i].isna()))? }
+    move out
+}
+
+/// True where a value is present (`DataFrame.notna`).
+pub fn Frame.notna(f: Frame) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() { append(mut out, f.names[i].clone(), Column.Bool(f.cols[i].notna()))? }
+    move out
+}
+
+pub fn Frame.ffill(f: Frame, limit: u64 = u64.MAX) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() { append(mut out, f.names[i].clone(), f.cols[i].ffill(limit))? }
+    out.index = f.index.clone()
+    move out
+}
+pub fn Frame.bfill(f: Frame, limit: u64 = u64.MAX) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() { append(mut out, f.names[i].clone(), f.cols[i].bfill(limit))? }
+    out.index = f.index.clone()
+    move out
+}
+
+/// Rank of values in every numeric column.
+pub fn Frame.rank(f: Frame, method: Rank = .Average, ascending: bool = true, pct: bool = false) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        append(mut out, f.names[i].clone(), if f.cols[i].numbers().is_some() { f.cols[i].rank(method, ascending, pct) } else { f.cols[i].clone() })?
+    }
+    out.index = f.index.clone()
+    move out
+}
+
+/// Replaces one number with another in every numeric column.
+pub fn Frame.replace_num(f: Frame, from_value: f64, to_value: f64) -> Frame fails { Error } {
+    let out = Frame.new()
+    for i in 0..f.names.len() {
+        if f.cols[i] is .I64(_) && from_value == from_value.to_i64().to_f64() && to_value == to_value.to_i64().to_f64() {
+            append(mut out, f.names[i].clone(), f.cols[i].replace(Column.I64([from_value.to_i64()]), Column.I64([to_value.to_i64()]))?)?
+        } else if f.cols[i].numbers().is_some() {
+            append(mut out, f.names[i].clone(), f.cols[i].replace(Column.F64([from_value]), Column.F64([to_value]))?)?
+        } else {
+            append(mut out, f.names[i].clone(), f.cols[i].clone())?
+        }
+    }
+    out.index = f.index.clone()
+    move out
+}
+
+/// Fills missing text in every text column.
+pub fn Frame.fillna_str(f: Frame, value: str) -> Frame fails { Error } {
+    let out = f.clone()
+    for i in 0..f.cols.len() { if f.cols[i] is .Str(_) { out.cols[i] = f.cols[i].fillna_str(value)? } }
+    move out
+}

@@ -228,6 +228,30 @@ test "frame reductions and column math match pandas shapes" {
     assert added.column("z")? == Column.I64([9, 8, 7])
 }
 
+test "frame count isna fill rank and replace match pandas" {
+    let f = Frame.new()
+        .with("x", .F64([1.0, std.f64.NAN, 3.0, 3.0]))?
+        .with("y", .F64([4.0, 1.0, std.f64.NAN, 2.0]))?
+        .with("s", .Str([.Some("a"), .None, .Some("b"), .Some("a")]))?
+    let counts = f.count()?
+    assert counts.column("x")? == Column.I64([3]) && counts.column("s")? == Column.I64([3])
+    assert f.isna()?.column("x")? == Column.Bool([false, true, false, false])
+    assert f.notna()?.column("y")? == Column.Bool([true, true, false, true])
+    let filled = f.ffill()?
+    assert filled.numbers("x")? == [1.0, 1.0, 3.0, 3.0]
+    assert filled.numbers("y")? == [4.0, 1.0, 1.0, 2.0]
+    let back = f.bfill()?
+    assert back.numbers("x")? == [1.0, 3.0, 3.0, 3.0]
+    let ranked = f.rank()?.numbers("x")?
+    assert ranked[0] == 1.0 && ranked[1] != ranked[1] && ranked[2] == 2.5 && ranked[3] == 2.5
+    let mins = f.rank(.Min)?.numbers("x")?
+    assert mins[2] == 2.0 && mins[3] == 2.0
+    let swapped = f.replace_num(3.0, 9.0)?
+    assert swapped.numbers("x")?[2] == 9.0 && swapped.numbers("x")?[3] == 9.0
+    let texted = f.fillna_str("?")?
+    assert texted.column("s")? == text(["a", "?", "b", "a"])
+}
+
 test "lzo write uses matches and still round trips" {
     let words: Vec<Option<str>> = [Option.Some("repeat-the-same-page-text") for _ in 0..40]
     let f = Frame.new().with("s", Column.Str(move words))?
