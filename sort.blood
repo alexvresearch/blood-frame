@@ -1,0 +1,32 @@
+/// Fast argsort for columns whose values map to integer keys.
+namespace df
+
+priv fn radix_argsort(keys: [u64]) -> Vec<u64> {
+    let n = keys.len()
+    let a: Vec<u64> = [i for i in 0..n]
+    if n < 2 { return move a }
+    let b: Vec<u64> = [0 for _ in 0..n]
+    for pass in 0..8 {
+        let shift = pass * 8
+        let count: Vec<u64> = [0 for _ in 0..256]
+        for i in 0..n { count[((keys[a[i]] >> shift) & 255)] = count[((keys[a[i]] >> shift) & 255)] + 1 }
+        let sum: u64 = 0
+        for k in 0..256 {
+            let c = count[k]
+            count[k] = sum
+            sum = sum + c
+        }
+        for i in 0..n {
+            let byte = (keys[a[i]] >> shift) & 255
+            b[count[byte]] = a[i]
+            count[byte] = count[byte] + 1
+        }
+        a = b.clone()
+    }
+    move a
+}
+
+priv fn keys_sorted(keys: [u64]) -> bool {
+    for i in 1..keys.len() { if keys[i] < keys[i - 1] { return false } }
+    true
+}

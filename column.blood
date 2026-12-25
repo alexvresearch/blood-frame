@@ -213,14 +213,27 @@ priv fn float_sort_key(x: f64) -> u64 {
 /// Row numbers in sorted order. Missing values go last either way, or first if `na_first`;
 /// equal rows keep their order.
 priv fn order_of(c: Column, ascending: bool = true, na_first: bool = false) -> Vec<u64> {
+    if c.count() == c.len() {
+        if sort_keys(c) is .Some(raw) {
+            let flip = if ascending { 0 } else { u64.MAX }
+            let keys: Vec<u64> = if flip == 0 { raw } else { [k ^ flip for k in raw] }
+            if keys_sorted(keys) { return [i for i in 0..c.len()] }
+            return radix_argsort(keys)
+        }
+        let there: Vec<u64> = [i for i in 0..c.len()]
+        std.slice.sort_by(mut there) { a, b =>
+            let o = if ascending { cmp_at(c, a, b) } else { cmp_at(c, b, a) }
+            o.then(a.cmp(b))
+        }
+        return move there
+    }
     let there = [i for i in 0..c.len() if !missing_at(c, i)]
     let gone = [i for i in 0..c.len() if missing_at(c, i)]
     if sort_keys(c) is .Some(keys) {
         let flip = if ascending { 0 } else { u64.MAX }
-        let pairs = [(keys[i] ^ flip, i) for i in there]
-        // The row number breaks ties, so an unstable sort still gives a stable result.
-        std.slice.sort_unstable_by(mut pairs) { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } }
-        there = [p.1 for p in pairs]
+        let present: Vec<u64> = [(keys[i] ^ flip) for i in there]
+        let order = radix_argsort(present)
+        there = [there[i] for i in order]
     } else {
         std.slice.sort_by(mut there) { a, b =>
             let o = if ascending { cmp_at(c, a, b) } else { cmp_at(c, b, a) }

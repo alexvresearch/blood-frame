@@ -238,6 +238,10 @@ pub fn Frame.sort_by(f: Frame, name: str, descending: bool = false) -> Frame fai
 /// empty, which means ascending throughout.
 pub fn Frame.sort_values(f: Frame, by: [str], ascending: [bool] = NO_FLAGS, na_first: bool = false) -> Frame fails { Error } {
     if !ascending.is_empty() && ascending.len() != by.len() { fail Error.BadLength { expected: by.len(), actual: ascending.len() } }
+    if by.len() == 1 {
+        let order = order_of(f.cols[index_of(f, by[0])?], ascending.is_empty() || ascending[0], na_first)
+        return pick_rows(f, order)
+    }
     let rows = [i for i in 0..f.rows]
     // Sorting by the last key first works because each sort is stable.
     for back in 0..by.len() {
