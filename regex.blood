@@ -64,7 +64,7 @@ priv struct Parser {
 }
 
 priv fn scalars(s: str) -> Vec<u32> {
-    let out: Vec<u32> = []
+    let out: Vec<u32> = Vec.with_capacity<u32>(s.len())
     let at: u64 = 0
     while at < s.len() { let d = std.text.scalar_at(s, at); out.push(d); at = at + (if d < 128 { 1 } else if d < 2048 { 2 } else if d < 65536 { 3 } else { 4 }) }
     move out
