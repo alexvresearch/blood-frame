@@ -95,6 +95,7 @@ priv fn key_token(c: Column, i: u64) -> str {
 }
 priv fn unit_sep() -> str { let s = ""; std.text.push_scalar(mut s, 31); move s }
 priv fn row_key(f: Frame, names: [str], i: u64) -> str fails { Error } {
+    if names.len() == 1 { return key_token(f.column(names[0])?, i) }
     let parts: Vec<str> = []
     for name in names { parts.push(key_token(f.column(name)?, i)) }
     std.text.join(parts, unit_sep())
