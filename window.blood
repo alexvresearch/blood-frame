@@ -201,7 +201,7 @@ priv fn alpha_of(d: Decay) -> f64 fails { Error } {
         .Alpha(a) => a,
         .Com(c) => if c >= 0.0 { 1.0 / (1.0 + c) } else { std.f64.NAN },
         .Span(s) => if s >= 1.0 { 2.0 / (s + 1.0) } else { std.f64.NAN },
-        .Halflife(h) => if h > 0.0 { 1.0 - (-(2.0f64).ln() / h).exp() } else { std.f64.NAN },
+        .Halflife(h) => if h > 0.0 { -(-(2.0f64).ln() / h).expm1() } else { std.f64.NAN },
     }
     if !(a > 0.0 && a <= 1.0) { fail Error.BadArgument { name: "decay" } }
     a
