@@ -133,7 +133,11 @@ pub fn Frame.dot(f: Frame, other: Frame) -> Frame fails { Error } {
     for j in 0..other.cols.len() {
         let w = numbers_of(other.cols[j])?
         let v: Vec<f64> = [0.0 for _ in 0..f.rows]
-        for k in 0..left.len() { for r in 0..f.rows { v[r] = v[r] + left[k][r] * w[k] } }
+        for k in 0..left.len() {
+            let col = left[k]
+            let wk = w[k]
+            for r in 0..f.rows { v[r] = v[r] + col[r] * wk }
+        }
         append(mut out, other.names[j], .F64(move v))?
     }
     out.rows = f.rows

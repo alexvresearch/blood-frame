@@ -124,7 +124,7 @@ priv fn wrapped(s: str, width: u64) -> str {
 /// Encodes each present string as UTF-8 bytes (`Series.str.encode`).
 pub fn Column.str_encode(c: Column) -> Vec<Option<Vec<u8>>> fails { Error } {
     let v = words_of(c)?
-    let out: Vec<Option<Vec<u8>>> = []
+    let out: Vec<Option<Vec<u8>>> = Vec.with_capacity<Option<Vec<u8>>>(v.len())
     for x in v {
         if x is .Some(s) { out.push(.Some(std.bytes.of_str(s))) } else { out.push(.None) }
     }
@@ -133,7 +133,7 @@ pub fn Column.str_encode(c: Column) -> Vec<Option<Vec<u8>>> fails { Error } {
 
 /// Decodes UTF-8 byte slices back into a text column (`Series.str.decode`).
 pub fn str_decode(raw: [Option<Vec<u8>>]) -> Column fails { Error } {
-    let out: Vec<Option<str>> = []
+    let out: Vec<Option<str>> = Vec.with_capacity<Option<str>>(raw.len())
     for x in raw {
         let .Some(b) = x else { out.push(.None); continue }
         let s = try { std.text.from_utf8_slice(b.view_of())? } catch { _ => fail Error.BadText { line: 0 } }
@@ -216,7 +216,7 @@ pub fn Frame.to_dict(f: Frame) -> Vec<(str, Column)> {
 
 /// Estimates in-memory byte size of each column (`DataFrame.memory_usage`).
 pub fn Frame.memory_usage(f: Frame) -> Frame {
-    let sizes: Vec<i64> = []
+    let sizes: Vec<i64> = Vec.with_capacity<i64>(f.cols.len())
     for c in f.cols {
         let bytes: u64 = c.nbytes()
         sizes.push(bytes.to_i64())
@@ -237,7 +237,9 @@ pub fn Frame.to_markdown(f: Frame, na_rep: str = "") -> str {
     let header = "| ${std.text.join(f.names, " | ")} |"
     let sep_cells: Vec<str> = ["---" for _ in f.names]
     let rule = "| ${std.text.join(sep_cells, " | ")} |"
-    let lines: Vec<str> = [move header, move rule]
+    let lines: Vec<str> = Vec.with_capacity<str>(f.rows + 2)
+    lines.push(move header)
+    lines.push(move rule)
     for r in 0..f.rows {
         let cells: Vec<str> = [if missing_at(f.cols[k], r) { na_rep.clone() } else { text_at(f.cols[k], r) } for k in 0..f.cols.len()]
         lines.push("| ${std.text.join(cells, " | ")} |")
