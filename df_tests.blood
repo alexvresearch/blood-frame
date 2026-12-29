@@ -312,7 +312,7 @@ test "dt helpers and frame info, ewm, records, stack, align, combine, asof" {
     let ts = Column.Time([DAY + 5 * SECOND + 123456, NAT])
     assert ts.dt_unit()? == "us"
     assert ts.dt_date()? == Column.Time([DAY, NAT])
-    assert ts.dt_nanosecond()? == Column.I64([0, 0])
+    assert ts.dt_nanosecond()?.equals(Column.F64([0.0, std.f64.NAN]))
     assert ts.dt_as_unit("ms")? == Column.Time([DAY + 5 * SECOND + 123000, NAT])
     assert ts.dt_as_unit("s")? == Column.Time([DAY + 5 * SECOND, NAT])
     assert try { let _ = ts.dt_as_unit("ns")?; false } catch { Error.BadArgument { .. } => true, _ => false }

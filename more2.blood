@@ -15,7 +15,13 @@ pub fn Column.dt_unit(c: Column) -> str fails { Error } {
 /// Nanosecond component; always 0 for microsecond timestamps (`Series.dt.nanosecond`).
 pub fn Column.dt_nanosecond(c: Column) -> Column fails { Error } {
     let v = times_of(c)?
-    Column.I64([if t == NAT { 0 } else { 0 } for t in v])
+    let has_nat = false
+    for t in v { if t == NAT { has_nat = true; break } }
+    if has_nat {
+        Column.F64([if t == NAT { std.f64.NAN } else { 0.0 } for t in v])
+    } else {
+        Column.I64([0i64 for _ in v])
+    }
 }
 
 /// Rounds timestamps down to the requested unit (`"s"`, `"ms"` or `"us"`) (`Series.dt.as_unit`).
