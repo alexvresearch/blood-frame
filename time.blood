@@ -161,8 +161,9 @@ priv fn read_iso(text: str) -> Option<i64> {
 /// does not fit is an error, or missing if `coerce`.
 pub fn Column.to_datetime(c: Column, format: str = "", coerce: bool = false) -> Column fails { Error } {
     if c is .Time(v) { return Column.Time(v.clone()) }
-    let out: Vec<i64> = []
-    for x in words_of(c)? {
+    let vs = words_of(c)?
+    let out: Vec<i64> = Vec.with_capacity<i64>(vs.len())
+    for x in vs {
         let .Some(s) = x else { out.push(NAT); continue }
         if s.is_empty() || s == "NaT" { out.push(NAT); continue }
         let t = if format.is_empty() { read_iso(s) } else { read_time(s, format) }
