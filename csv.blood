@@ -72,7 +72,7 @@ pub fn read_csv(data: [u8], opts: csv.Options = csv.Options.rfc4180(), parse_dat
         let line = cur.line
         let .Some(row) = cur.next_record(data, opts, mut rec)? else { break }
         if row.fields == 0 { continue }
-        let fields: Vec<str> = []
+        let fields: Vec<str> = Vec.with_capacity<str>(row.fields)
         for i in 0..row.fields {
             let text = try { std.text.from_utf8_slice(rec.field(i))? } catch {
                 std.Malformed { .. } => fail Error.BadText { line },
@@ -105,7 +105,8 @@ pub fn read_csv(data: [u8], opts: csv.Options = csv.Options.rfc4180(), parse_dat
     } else if !body.is_empty() {
         for i in 0..body[0].len() { names.push("$i") }
     }
-    let cells: Vec<Vec<str>> = [[] for _ in 0..names.len()]
+    let est_rows = body.len() - data_from
+    let cells: Vec<Vec<str>> = [Vec.with_capacity<str>(est_rows) for _ in 0..names.len()]
     let rows: u64 = 0
     for r in data_from..body.len() {
         let fields = body[r].clone()

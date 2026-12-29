@@ -88,23 +88,24 @@ pub fn Frame.merge_on(f: Frame, other: Frame, left_on: [str], right_on: [str], h
     move out
 }
 
-priv fn key_token(c: Column, i: u64) -> str {
-    if missing_at(c, i) { return "${unit_sep()}NA" }
+priv fn key_token(c: Column, i: u64, sep: str) -> str {
+    if missing_at(c, i) { return "${sep}NA" }
     if c is .F64(v) { return "float64:${(v[i] + 0.0).to_bits()}" }
     "${c.dtype()}:${text_at(c, i)}"
 }
 priv fn unit_sep() -> str { let s = ""; std.text.push_scalar(mut s, 31); move s }
-priv fn row_key(f: Frame, names: [str], i: u64) -> str fails { Error } {
-    if names.len() == 1 { return key_token(f.column(names[0])?, i) }
-    let parts: Vec<str> = []
-    for name in names { parts.push(key_token(f.column(name)?, i)) }
-    std.text.join(parts, unit_sep())
+priv fn row_key(f: Frame, names: [str], i: u64, sep: str) -> str fails { Error } {
+    if names.len() == 1 { return key_token(f.column(names[0])?, i, sep) }
+    let parts: Vec<str> = Vec.with_capacity<str>(names.len())
+    for name in names { parts.push(key_token(f.column(name)?, i, sep)) }
+    std.text.join(parts, sep)
 }
 
 priv fn merge_hash(
     f: Frame, other: Frame, left_on: [str], right_on: [str], keep_left: bool,
     left_suffix: str, right_suffix: str,
 ) -> Frame fails { Error } {
+    let sep = unit_sep()
     let rn = other.rows
     let bits: u64 = 4
     while (1u64 << bits) < rn * 2 + 1 { bits = bits + 1 }
@@ -114,7 +115,7 @@ priv fn merge_hash(
     let head: Vec<u64> = []
     let next_row: Vec<u64> = [NONE for _ in 0..rn]
     for j in 0..rn {
-        let key = row_key(other, right_on, j)?
+        let key = row_key(other, right_on, j, sep)?
         let h = hash_str(key)
         let at = h >> (64 - bits)
         while slots[at] != NONE && keys[slots[at]] != key { at = (at + 1) & mask }
@@ -140,10 +141,10 @@ priv fn merge_hash(
         }
         head[k] = prev
     }
-    let left: Vec<u64> = []
-    let right: Vec<u64> = []
+    let left: Vec<u64> = Vec.with_capacity<u64>(f.rows)
+    let right: Vec<u64> = Vec.with_capacity<u64>(f.rows)
     for i in 0..f.rows {
-        let key = row_key(f, left_on, i)?
+        let key = row_key(f, left_on, i, sep)?
         let h = hash_str(key)
         let at = h >> (64 - bits)
         while slots[at] != NONE && keys[slots[at]] != key { at = (at + 1) & mask }
