@@ -58,7 +58,7 @@ priv fn read_levels(enc: [u8], n: u64, max_level: u64) -> Vec<u64> fails { Error
 }
 
 priv fn read_rle_hybrid(enc: [u8], n: u64, width: u64) -> Vec<u64> fails { Error } {
-    let out: Vec<u64> = []
+    let out: Vec<u64> = Vec.with_capacity<u64>(n)
     let i: u64 = 0
     while out.len() < n {
         let (hdr, next) = varint_at(enc, i)?
@@ -130,6 +130,7 @@ priv fn decode_plain_values(kind: PQ, body: [u8], n: u64) -> (Vec<i64>, Vec<f64>
     let bools: Vec<bool> = []
     match kind {
         .Bool => {
+            bools = Vec.with_capacity<bool>(n)
             let k: u64 = 0
             while bools.len() < n {
                 let byte = if k / 8 < body.len() { body[k / 8].to_u64() } else { 0 }
@@ -138,15 +139,17 @@ priv fn decode_plain_values(kind: PQ, body: [u8], n: u64) -> (Vec<i64>, Vec<f64>
             }
         }
         .I32 | .I64 => {
+            ints = Vec.with_capacity<i64>(n)
             let width: u64 = if kind == .I32 { 4 } else { 8 }
             let at: u64 = 0
             for _ in 0..n {
                 if at + width > body.len() { fail Error.BadArgument { name: "parquet" } }
-                ints.push(if width == 4 { get_u32(body, at).to_i64() } else { get_i64(body, at) })
+                ints.push(if width == 4 { get_i32(body, at) } else { get_i64(body, at) })
                 at = at + width
             }
         }
         .Double => {
+            floats = Vec.with_capacity<f64>(n)
             let at: u64 = 0
             for _ in 0..n {
                 if at + 8 > body.len() { fail Error.BadArgument { name: "parquet" } }

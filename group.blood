@@ -106,7 +106,7 @@ pub fn Groups.ngroup(g: Groups) -> Column { Column.I64([if id == NONE { -1 } els
 /// How many earlier rows of its group each row has.
 pub fn Groups.cumcount(g: Groups) -> Column {
     let n: Vec<i64> = [0i64 for _ in 0..g.first.len()]
-    let out: Vec<i64> = []
+    let out: Vec<i64> = Vec.with_capacity<i64>(g.ids.len())
     for id in g.ids {
         if id == NONE { out.push(-1); continue }
         out.push(n[id])

@@ -343,3 +343,12 @@ test "frame arithmetic comparisons csv options and modes" {
     let counts = Column.I64([2, 1, 2]).value_counts()?
     assert counts.column("count")? == Column.I64([2, 1])
 }
+
+test "parquet get_i32 sign extends negative 32-bit integers" {
+    assert get_i32([0xffu8, 0xff, 0xff, 0xff], 0) == -1
+    assert get_i32([0xd6u8, 0xff, 0xff, 0xff], 0) == -42
+    assert get_i32([0x00u8, 0x00, 0x00, 0x80], 0) == -2147483648
+    assert get_i32([0xffu8, 0xff, 0xff, 0x7f], 0) == 2147483647
+    assert get_i32([0x2au8, 0x00, 0x00, 0x00], 0) == 42
+}
+

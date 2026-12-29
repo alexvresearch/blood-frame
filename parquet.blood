@@ -974,7 +974,7 @@ priv fn decode_plain(col: PQCol, body: [u8], present: [bool]) -> Column fails { 
             for p in present {
                 if !p { vals.push(0); continue }
                 if at + width > body.len() { fail Error.BadArgument { name: "parquet" } }
-                vals.push(if width == 4 { get_u32(body, at).to_i64() } else { get_i64(body, at) })
+                vals.push(if width == 4 { get_i32(body, at) } else { get_i64(body, at) })
                 at = at + width
             }
             restore_int(col, vals, present)?
@@ -1143,6 +1143,10 @@ priv fn put_u64(mut out: Vec<u8>, x: u64) { for k in 0..8 { out.push(low_byte(x 
 priv fn put_i64(mut out: Vec<u8>, x: i64) { put_u64(mut out, x.to_u64()) }
 priv fn get_u32(b: [u8], at: u64) -> u64 {
     b[at].to_u64() | (b[at + 1].to_u64() << 8) | (b[at + 2].to_u64() << 16) | (b[at + 3].to_u64() << 24)
+}
+priv fn get_i32(b: [u8], at: u64) -> i64 {
+    let u = get_u32(b, at)
+    if u >= 0x80000000 { u.to_i64() - 0x100000000 } else { u.to_i64() }
 }
 priv fn get_u64(b: [u8], at: u64) -> u64 { get_u32(b, at) | (get_u32(b, at + 4) << 32) }
 priv fn get_i64(b: [u8], at: u64) -> i64 { get_u64(b, at).to_i64() }
