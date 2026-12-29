@@ -498,7 +498,7 @@ priv fn read_schema(mut c: Cur) -> Vec<PQCol> fails { Error } {
     let saved = c.last
     let (n, et) = read_list_head(mut c)?
     if et != 12 { fail Error.BadArgument { name: "parquet" } }
-    let elems: Vec<SchemaEl> = []
+    let elems: Vec<SchemaEl> = Vec.with_capacity<SchemaEl>(n)
     for _ in 0..n {
         c.last = 0
         let kind = PQ.I64
@@ -620,7 +620,7 @@ priv fn read_chunks(mut c: Cur) -> Vec<PQCol> fails { Error } {
     let saved = c.last
     let (n, et) = read_list_head(mut c)?
     if et != 12 { fail Error.BadArgument { name: "parquet" } }
-    let out: Vec<PQCol> = []
+    let out: Vec<PQCol> = Vec.with_capacity<PQCol>(n)
     for _ in 0..n {
         c.last = 0
         let chunk = blank_col()
@@ -681,7 +681,7 @@ priv fn read_page(data: [u8], col: PQCol) -> Column fails { Error } {
     let reps_all: Vec<u64> = []
     let rows_needed = if col.nested { 0 } else { col.n }
     let values_got: u64 = 0
-    while pos < end && (if col.nested { values_got < col.n } else { values_got < col.n }) {
+    while pos < end && values_got < col.n {
         let cur = Cur { b: data, i: pos, last: 0 }
         let (ptype, raw, packed, body_at, encoding, nvals) = parse_page(mut cur)?
         if body_at + packed > data.len() { fail Error.BadArgument { name: "parquet" } }
