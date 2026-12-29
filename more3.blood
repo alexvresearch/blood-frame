@@ -125,7 +125,7 @@ pub fn Frame.asfreq(f: Frame, time_col: str, step: i64) -> Frame fails { Error }
     let ticks: Vec<i64> = []
     let cur = first
     while cur <= last { ticks.push(cur); cur += step }
-    let src_rows: Vec<u64> = []
+    let src_rows: Vec<u64> = Vec.with_capacity<u64>(ticks.len())
     let p: u64 = 0
     for tick in ticks {
         while p + 1 < sts.len() && sts[p + 1] != NAT && sts[p + 1] <= tick { p += 1 }
@@ -165,18 +165,19 @@ priv fn convert_one(c: Column) -> Column fails { Error } {
         for x in v {
             let .Some(s) = x else { continue }
             any = true
-            if try { std.num.parse_i64(s.trim())?; true } catch { _ => false } == false { ints = false }
-            if try { std.num.parse_f64(s.trim())?; true } catch { _ => false } == false { nums = false }
-            if s != "true" && s != "false" && s != "True" && s != "False" { bools = false }
+            let trimmed = s.trim()
+            if ints && (try { std.num.parse_i64(trimmed)?; true } catch { _ => false } == false) { ints = false }
+            if nums && (try { std.num.parse_f64(trimmed)?; true } catch { _ => false } == false) { nums = false }
+            if bools && s != "true" && s != "false" && s != "True" && s != "False" { bools = false }
         }
         if !any { return c.clone() }
         if bools { return Column.Bool([if x is .Some(s) { s == "true" || s == "True" } else { false } for x in v]) }
         if ints {
             let gaps = false
-            for x in v { if x.is_none() { gaps = true } }
-            if !gaps { return Column.I64([std.num.parse_i64(x ?? "0") ?? 0 for x in v]) }
+            for x in v { if x.is_none() { gaps = true; break } }
+            if !gaps { return Column.I64([std.num.parse_i64((x ?? "0").trim()) ?? 0 for x in v]) }
         }
-        if nums { return Column.F64([if x is .Some(s) { std.num.parse_f64(s) ?? std.f64.NAN } else { std.f64.NAN } for x in v]) }
+        if nums { return Column.F64([if x is .Some(s) { std.num.parse_f64(s.trim()) ?? std.f64.NAN } else { std.f64.NAN } for x in v]) }
     }
     c.clone()
 }
@@ -184,7 +185,7 @@ priv fn convert_one(c: Column) -> Column fails { Error } {
 /// Whether each timezone-aware instant is in daylight saving time.
 pub fn Column.dt_dst(c: Column) -> Vec<bool> fails { Error } {
     let .Tz(z) = c else { fail Error.BadType { name: c.dtype() } }
-    let out: Vec<bool> = []
+    let out: Vec<bool> = Vec.with_capacity<bool>(z.utc.len())
     for t in z.utc {
         if t == NAT { out.push(false); continue }
         let secs = floor_div(t, SECOND)

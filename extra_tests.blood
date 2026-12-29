@@ -352,3 +352,12 @@ test "parquet get_i32 sign extends negative 32-bit integers" {
     assert get_i32([0x2au8, 0x00, 0x00, 0x00], 0) == 42
 }
 
+test "convert_dtypes trims whitespace around numeric strings" {
+    let f = Frame.new()
+        .with("i", text([" 1 ", "42"]))?
+        .with("x", text([" 1.5", "2.5 "]))?
+    let c = f.convert_dtypes()?
+    assert c.column("i")? == Column.I64([1, 42])
+    assert c.numbers("x")? == [1.5, 2.5]
+}
+
