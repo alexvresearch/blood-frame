@@ -56,14 +56,14 @@ priv fn json_at(c: Column, i: u64) -> str {
 pub fn Frame.to_json(f: Frame, orient: Orient = .Records) -> str {
     let names: Vec<str> = [quoted(n) for n in f.names]
     if orient == .Columns {
-        let cols: Vec<str> = []
+        let cols: Vec<str> = Vec.with_capacity<str>(names.len())
         for k in 0..names.len() {
             let cells: Vec<str> = ["\"$i\":${json_at(f.cols[k], i)}" for i in 0..f.rows]
             cols.push("${names[k]}:{${std.text.join(cells, ",")}}")
         }
         return "{${std.text.join(cols, ",")}}"
     }
-    let rows: Vec<str> = []
+    let rows: Vec<str> = Vec.with_capacity<str>(f.rows)
     let named = orient == .Records || orient == .Lines
     for i in 0..f.rows {
         let cells: Vec<str> = [if named { "${names[k]}:${json_at(f.cols[k], i)}" } else { json_at(f.cols[k], i) } for k in 0..names.len()]
