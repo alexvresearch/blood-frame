@@ -153,7 +153,6 @@ priv fn read_time(text: str, format: str) -> Option<i64> {
     if yday > (if is_leap(y) { 366 } else { 365 }) { return .None }
     .Some(t + (yday - 1) * DAY)
 }
-priv fn lower_ascii(s: [u8]) -> str { std.text.lower(try { std.text.from_utf8_slice(s)? } catch { std.Malformed { .. } => "" }) }
 
 /// ISO text: a date, then optionally `T` or a space and a time to the minute or finer.
 priv fn read_iso(text: str) -> Option<i64> {
