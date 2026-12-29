@@ -5,23 +5,35 @@ priv fn radix_argsort(keys: [u64]) -> Vec<u64> {
     let n = keys.len()
     let a: Vec<u64> = [i for i in 0..n]
     if n < 2 { return move a }
-    let b: Vec<u64> = [0 for _ in 0..n]
-    for pass in 0..8 {
-        let shift = pass * 8
-        let count: Vec<u64> = [0 for _ in 0..256]
-        for i in 0..n { count[((keys[a[i]] >> shift) & 255)] = count[((keys[a[i]] >> shift) & 255)] + 1 }
+    let b: Vec<u64> = Vec.filled(n, 0)
+    let cur_keys: Vec<u64> = keys.to_vec()
+    let tmp_keys: Vec<u64> = Vec.filled(n, 0)
+    for pass in 0u64..8 {
+        let shift = (pass * 8).to_u32()
+        let count: [u64; 256] = [0; 256]
+        for i in 0..n {
+            let byte = (cur_keys[i] >> shift) & 255
+            count[byte] = count[byte] + 1
+        }
+        let single = false
+        for k in 0u64..256 { if count[k] == n { single = true; break } }
+        if single { continue }
         let sum: u64 = 0
-        for k in 0..256 {
+        for k in 0u64..256 {
             let c = count[k]
             count[k] = sum
             sum = sum + c
         }
         for i in 0..n {
-            let byte = (keys[a[i]] >> shift) & 255
-            b[count[byte]] = a[i]
-            count[byte] = count[byte] + 1
+            let key = cur_keys[i]
+            let byte = (key >> shift) & 255
+            let dst = count[byte]
+            count[byte] = dst + 1
+            b[dst] = a[i]
+            tmp_keys[dst] = key
         }
-        a = b.clone()
+        std.mem.swap(mut a, mut b)
+        std.mem.swap(mut cur_keys, mut tmp_keys)
     }
     move a
 }
