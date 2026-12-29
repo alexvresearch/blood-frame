@@ -679,7 +679,6 @@ priv fn read_page(data: [u8], col: PQCol) -> Column fails { Error } {
     let bools: Vec<bool> = []
     let defs_all: Vec<u64> = []
     let reps_all: Vec<u64> = []
-    let rows_needed = if col.nested { 0 } else { col.n }
     let values_got: u64 = 0
     while pos < end && values_got < col.n {
         let cur = Cur { b: data, i: pos, last: 0 }
@@ -696,8 +695,8 @@ priv fn read_page(data: [u8], col: PQCol) -> Column fails { Error } {
         }
         if ptype != 0 && ptype != 3 { continue }
         let at: u64 = 0
-        let reps: Vec<u64> = [0 for _ in 0..nvals]
-        let defs: Vec<u64> = [if col.max_def == 0 { 0 } else { col.max_def } for _ in 0..nvals]
+        let reps: Vec<u64> = Vec.filled(nvals, 0)
+        let defs: Vec<u64> = Vec.filled(nvals, if col.max_def == 0 { 0 } else { col.max_def })
         if col.max_rep > 0 {
             if body.len() < 4 { fail Error.BadArgument { name: "parquet" } }
             let nenc = get_u32(body, 0)
@@ -713,8 +712,11 @@ priv fn read_page(data: [u8], col: PQCol) -> Column fails { Error } {
             at = at + 4 + nenc
         }
         let present_n: u64 = 0
-        for d in defs { if d == col.max_def || (col.max_def == 0) { present_n = present_n + 1 } }
-        if col.max_def == 0 { present_n = nvals }
+        if col.max_def == 0 {
+            present_n = nvals
+        } else {
+            for d in defs { if d == col.max_def { present_n = present_n + 1 } }
+        }
         if encoding == 2 || encoding == 8 {
             let idx = dict_indices(body[at..], present_n)?
             if !have_dict { fail Error.BadArgument { name: "parquet" } }
@@ -725,7 +727,6 @@ priv fn read_page(data: [u8], col: PQCol) -> Column fails { Error } {
         for d in defs { defs_all.push(d) }
         for r in reps { reps_all.push(r) }
         values_got = values_got + nvals
-        let _ = rows_needed
     }
     if col.map_role != 0 { return Column.Str(move words) }
     if col.nested { return nest_list(words, defs_all, reps_all, col.max_def)? }
@@ -760,8 +761,8 @@ priv fn read_page_levels(data: [u8], col: PQCol) -> (Vec<u64>, Vec<u64>) fails {
         if ptype == 2 { continue }
         if ptype != 0 && ptype != 3 { continue }
         let at: u64 = 0
-        let reps: Vec<u64> = [0 for _ in 0..nvals]
-        let defs: Vec<u64> = [if col.max_def == 0 { 0 } else { col.max_def } for _ in 0..nvals]
+        let reps: Vec<u64> = Vec.filled(nvals, 0)
+        let defs: Vec<u64> = Vec.filled(nvals, if col.max_def == 0 { 0 } else { col.max_def })
         if col.max_rep > 0 {
             if body.len() < 4 { fail Error.BadArgument { name: "parquet" } }
             let nenc = get_u32(body, 0)
@@ -788,7 +789,7 @@ priv fn nest_map(keys: [Option<str>], vals: [Option<str>], defs: [u64], reps: [u
     let row_null = false
     for i in 0..defs.len() {
         if i == 0 || (i < reps.len() && reps[i] == 0) {
-            if started { out.push(if row_null { Option.None } else { Option.Some(cur.clone()) }) }
+            if started { out.push(if row_null { Option.None } else { Option.Some(move cur) }) }
             cur = []
             started = true
             row_null = defs[i] == 0
@@ -799,7 +800,7 @@ priv fn nest_map(keys: [Option<str>], vals: [Option<str>], defs: [u64], reps: [u
             cur.push((move key, move val))
         }
     }
-    if started { out.push(if row_null { Option.None } else { Option.Some(cur.clone()) }) }
+    if started { out.push(if row_null { Option.None } else { Option.Some(move cur) }) }
     let _ = val_max
     Column.Map(move out)
 }
@@ -879,7 +880,7 @@ priv fn nest_list(words: [Option<str>], defs: [u64], reps: [u64], max_def: u64) 
     let row_null = false
     for i in 0..defs.len() {
         if i == 0 || (i < reps.len() && reps[i] == 0) {
-            if started { out.push(if row_null { Option.None } else { Option.Some(cur.clone()) }) }
+            if started { out.push(if row_null { Option.None } else { Option.Some(move cur) }) }
             cur = []
             started = true
             row_null = defs[i] == 0
@@ -888,7 +889,7 @@ priv fn nest_list(words: [Option<str>], defs: [u64], reps: [u64], max_def: u64) 
             if words[i] is .Some(s) { cur.push(s.clone()) }
         }
     }
-    if started { out.push(if row_null { Option.None } else { Option.Some(cur.clone()) }) }
+    if started { out.push(if row_null { Option.None } else { Option.Some(move cur) }) }
     Column.List(move out)
 }
 
@@ -902,7 +903,7 @@ priv fn column_from_pages(col: PQCol, ints: [i64], floats: [f64], words: [Option
     }
 }
 priv fn read_def_levels(enc: [u8], n: u64) -> Vec<bool> fails { Error } {
-    let out: Vec<bool> = []
+    let out: Vec<bool> = Vec.with_capacity<bool>(n)
     let i: u64 = 0
     while out.len() < n {
         let (hdr, next) = varint_at(enc, i)?
@@ -957,19 +958,20 @@ priv fn skip_page_header(mut c: Cur) -> u64 fails { Error } {
 priv fn decode_plain(col: PQCol, body: [u8], present: [bool]) -> Column fails { Error } {
     match col.kind {
         .Bool => {
-            let out: Vec<bool> = []
+            let out: Vec<bool> = Vec.with_capacity<bool>(present.len())
             let k: u64 = 0
             for p in present {
                 if !p { out.push(false); continue }
-                let byte = if k / 8 < body.len() { body[k / 8].to_u64() } else { 0 }
-                out.push(((byte >> (k % 8)) & 1) == 1)
+                let idx = k >> 3
+                let byte = if idx < body.len() { body[idx].to_u64() } else { 0 }
+                out.push(((byte >> (k & 7)) & 1) == 1)
                 k = k + 1
             }
             Column.Bool(move out)
         }
         .I32 | .I64 => {
             let width: u64 = if col.kind == .I32 { 4 } else { 8 }
-            let vals: Vec<i64> = []
+            let vals: Vec<i64> = Vec.with_capacity<i64>(present.len())
             let at: u64 = 0
             for p in present {
                 if !p { vals.push(0); continue }
@@ -980,7 +982,7 @@ priv fn decode_plain(col: PQCol, body: [u8], present: [bool]) -> Column fails { 
             restore_int(col, vals, present)?
         }
         .Double => {
-            let out: Vec<f64> = []
+            let out: Vec<f64> = Vec.with_capacity<f64>(present.len())
             let at: u64 = 0
             for p in present {
                 if !p { out.push(std.f64.NAN); continue }
@@ -991,7 +993,7 @@ priv fn decode_plain(col: PQCol, body: [u8], present: [bool]) -> Column fails { 
             Column.F64(move out)
         }
         .Bytes => {
-            let out: Vec<Option<str>> = []
+            let out: Vec<Option<str>> = Vec.with_capacity<Option<str>>(present.len())
             let at: u64 = 0
             for p in present {
                 if !p { out.push(.None); continue }
@@ -1020,12 +1022,12 @@ priv fn restore_int(col: PQCol, vals: [i64], present: [bool]) -> Column fails { 
         return Column.Cat(CatCol { codes: [if present[i] { vals[i] } else { -1 } for i in 0..vals.len()], categories: move cats, ordered: false })
     }
     let holes = false
-    for p in present { if !p { holes = true } }
+    for p in present { if !p { holes = true; break } }
     if holes { Column.F64([if present[i] { vals[i].to_f64() } else { std.f64.NAN } for i in 0..vals.len()]) } else { Column.I64(vals.to_vec()) }
 }
 priv fn restore_text(col: PQCol, cells: [Option<str>]) -> Column fails { Error } {
     if col.dtype == "list" {
-        let out: Vec<Option<Vec<str>>> = []
+        let out: Vec<Option<Vec<str>>> = Vec.with_capacity<Option<Vec<str>>>(cells.len())
         for cell in cells {
             let .Some(s) = cell else { out.push(.None); continue }
             out.push(.Some(try { std.json.decode<Vec<str>>(s)? } catch { _ => [s.clone()] }))
@@ -1033,7 +1035,7 @@ priv fn restore_text(col: PQCol, cells: [Option<str>]) -> Column fails { Error }
         return Column.List(move out)
     }
     if col.dtype == "struct" {
-        let out: Vec<Option<Vec<(str, str)>>> = []
+        let out: Vec<Option<Vec<(str, str)>>> = Vec.with_capacity<Option<Vec<(str, str)>>>(cells.len())
         for cell in cells {
             let .Some(s) = cell else { out.push(.None); continue }
             out.push(.Some(pairs_from_json(s)?))
