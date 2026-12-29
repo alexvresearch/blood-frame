@@ -85,44 +85,41 @@ pub fn read_csv(data: [u8], opts: csv.Options = csv.Options.rfc4180(), parse_dat
     if skiprows >= records.len() {
         return Frame { names: [], cols: [], rows: 0, index: range_index(0), col_keys: [], col_level_names: [] }
     }
-    let body: Vec<Vec<str>> = [records[i].clone() for i in skiprows..records.len()]
-    let body_lines: Vec<u64> = [lines[i] for i in skiprows..records.len()]
     let names: Vec<str> = []
-    let data_from: u64 = 0
+    let data_from = skiprows
     if header {
-        if body.is_empty() {
-            return Frame { names: [], cols: [], rows: 0, index: range_index(0), col_keys: [], col_level_names: [] }
-        }
-        for i in 0..body[0].len() {
-            let text = body[0][i].clone()
-            let name = if text.is_empty() { "Unnamed: $i" } else { text }
+        let head = records[skiprows]
+        names = Vec.with_capacity<str>(head.len())
+        for i in 0..head.len() {
+            let name = if head[i].is_empty() { "Unnamed: $i" } else { head[i].clone() }
             let base = name.clone()
             let k: u64 = 0
             while names.contains(name) { k = k + 1; name = "$base.$k" }
             names.push(move name)
         }
-        data_from = 1
-    } else if !body.is_empty() {
-        for i in 0..body[0].len() { names.push("$i") }
+        data_from = skiprows + 1
+    } else {
+        let head_len = records[skiprows].len()
+        names = Vec.with_capacity<str>(head_len)
+        for i in 0..head_len { names.push("$i") }
     }
-    let est_rows = body.len() - data_from
+    let est_rows = records.len() - data_from
     let cells: Vec<Vec<str>> = [Vec.with_capacity<str>(est_rows) for _ in 0..names.len()]
     let rows: u64 = 0
-    for r in data_from..body.len() {
-        let fields = body[r].clone()
-        if fields.len() > names.len() {
-            fail Error.RaggedRow { line: body_lines[r], expected: names.len(), actual: fields.len() }
+    for r in data_from..records.len() {
+        let row_len = records[r].len()
+        if row_len > names.len() {
+            fail Error.RaggedRow { line: lines[r], expected: names.len(), actual: row_len }
         }
-        for i in 0..fields.len() { cells[i].push(fields[i].clone()) }
-        for i in fields.len()..names.len() { cells[i].push("") }
+        for i in 0..row_len { cells[i].push(records[r][i].clone()) }
+        for i in row_len..names.len() { cells[i].push("") }
         rows = rows + 1
     }
     let keep = if skipfooter >= rows { 0 } else { rows - skipfooter }
     let take = if nrows is .Some(n) { std.num.min(n, keep) } else { keep }
-    let cols: Vec<Column> = []
+    let cols: Vec<Column> = Vec.with_capacity<Column>(cells.len())
     for i in 0..cells.len() {
-        let cut = [cells[i][k].clone() for k in 0..take]
-        let c = parse_column(cut, !keep_default_na)
+        let c = parse_column(cells[i][0..take], !keep_default_na)
         if has(parse_dates, names[i]) {
             c = if c.count() == 0 { Column.Time([NAT for _ in 0..take]) } else { c.to_datetime()? }
         }
