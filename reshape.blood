@@ -20,7 +20,23 @@ pub fn Frame.merge_on(f: Frame, other: Frame, left_on: [str], right_on: [str], h
     if !left_on.is_empty() && (how == .Inner || how == .Left || how == .Right) {
         if how == .Right {
             let swapped = other.merge_on(f, right_on, left_on, .Left, right_suffix, left_suffix)?
-            return move swapped
+            let shared = [left_on[k].clone() for k in 0..left_on.len() if left_on[k] == right_on[k]]
+            let out = Frame.new()
+            for i in 0..f.cols.len() {
+                let name = f.names[i]
+                let out_name = if shared.contains(name) { name.clone() } else if position_of(other, name).is_some() { "$name$left_suffix" } else { name.clone() }
+                let .Some(pos) = position_of(swapped, out_name) else { fail Error.NoColumn { name: out_name } }
+                append(mut out, out_name, swapped.cols[pos].clone())?
+            }
+            for i in 0..other.cols.len() {
+                let name = other.names[i]
+                if shared.contains(name) { continue }
+                let out_name = if position_of(f, name).is_some() { "$name$right_suffix" } else { name.clone() }
+                let .Some(pos) = position_of(swapped, out_name) else { fail Error.NoColumn { name: out_name } }
+                append(mut out, out_name, swapped.cols[pos].clone())?
+            }
+            out.rows = swapped.rows
+            return move out
         }
         if left_on.len() == 1 {
             let lc = f.column(left_on[0])?
