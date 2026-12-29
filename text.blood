@@ -114,8 +114,9 @@ pub fn Column.str_count(c: Column, pat: str) -> Column fails { Error } { let r =
 pub fn Column.str_findall(c: Column, pat: str, case: bool = true) -> Vec<Vec<str>> fails { Error } {
     let r = Regex.new(pat, !case)?
     if r.groups > 1 { fail Error.BadArgument { name: "pat" } }
-    let out: Vec<Vec<str>> = []
-    for x in words_of(c)? {
+    let vs = words_of(c)?
+    let out: Vec<Vec<str>> = Vec.with_capacity<Vec<str>>(vs.len())
+    for x in vs {
         let row: Vec<str> = []
         if x is .Some(s) { for m in r.find_all(s) { row.push(m[r.groups].clone() ?? "") } }
         out.push(move row)
@@ -127,8 +128,9 @@ priv fn group_names(r: Regex) -> Vec<str> { [r.names[g].clone() ?? "$g" for g in
 pub fn Column.str_extract(c: Column, pat: str, case: bool = true) -> Frame fails { Error } {
     let r = Regex.new(pat, !case)?
     if r.groups == 0 { fail Error.BadArgument { name: "pat" } }
-    let found: Vec<Vec<Option<str>>> = []
-    for x in words_of(c)? {
+    let vs = words_of(c)?
+    let found: Vec<Vec<Option<str>>> = Vec.with_capacity<Vec<Option<str>>>(vs.len())
+    for x in vs {
         let row: Vec<Option<str>> = [Option.None for _ in 0..r.groups + 1]
         if x is .Some(s) { if r.find(s) is .Some(m) { row = m } }
         found.push(move row)
