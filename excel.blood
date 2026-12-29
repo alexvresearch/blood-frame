@@ -151,15 +151,17 @@ priv fn put_bool_cell(mut out: str, row: u64, col: u64, value: bool) {
 }
 priv fn col_letter(i: u64) -> str {
     let n = i
-    let s = ""
+    let rev: Vec<u32> = []
     loop {
-        let ch = 65 + (n % 26)
-        let t = ""
-        std.text.push_scalar(mut t, ch.to_u32())
-        t.push(s)
-        s = move t
+        rev.push((65 + (n % 26)).to_u32())
         if n < 26 { break }
         n = n / 26 - 1
+    }
+    let s = ""
+    let k = rev.len()
+    while k > 0 {
+        k -= 1
+        std.text.push_scalar(mut s, rev[k])
     }
     move s
 }
@@ -217,7 +219,7 @@ priv fn excel_missing(s: str, na_values: [str], keep_default_na: bool) -> bool {
     false
 }
 priv fn date_column(cells: [str], date1904: bool) -> Column {
-    let out: Vec<i64> = []
+    let out: Vec<i64> = Vec.with_capacity<i64>(cells.len())
     for s in cells {
         if s.is_empty() { out.push(NAT); continue }
         let n = std.num.parse_f64(s.trim()) ?? std.f64.NAN

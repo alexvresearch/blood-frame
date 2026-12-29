@@ -123,8 +123,15 @@ priv fn read_time(text: str, format: str) -> Option<i64> {
             66 | 98 => {
                 let found = false
                 for m in 0u64..12 {
-                    let name = std.text.lower(if code == 66 { MONTHS[m].clone() } else { MONTHS[m][0..3].clone() })
-                    if i + name.len() <= s.len() && lower_ascii(s[i..i + name.len()]) == name { part[0] = m.to_i64() + 1; i = i + name.len(); found = true; break }
+                    let mb: [u8] = MONTHS[m]
+                    let mlen = if code == 66 { mb.len() } else { 3 }
+                    if i + mlen <= s.len() {
+                        let same = true
+                        for j in 0..mlen {
+                            if (s[i + j] | 32) != (mb[j] | 32) { same = false; break }
+                        }
+                        if same { part[0] = m.to_i64() + 1; i = i + mlen; found = true; break }
+                    }
                 }
                 if !found { return .None }
             }
