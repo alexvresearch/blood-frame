@@ -39,7 +39,7 @@ pub fn Frame.to_parquet_codec(f: Frame, codec: str) -> Vec<u8> fails { Error } {
     let code = pq_codec_code(codec)?
     let out: Vec<u8> = []
     for b in PAR1 { out.push(b) }
-    let chunks: Vec<PQCol> = []
+    let chunks: Vec<PQCol> = Vec.with_capacity<PQCol>(f.cols.len())
     for i in 0..f.cols.len() {
         if f.cols[i] is .Map(_) {
             let nvals = map_value_count(f.cols[i])
@@ -163,9 +163,9 @@ priv fn write_page(c: Column, codec: i64) -> Vec<u8> fails { Error } {
     let body: Vec<u8> = []
     let nvals = c.len()
     if c is .List(v) {
-        let reps: Vec<u64> = []
-        let defs: Vec<u64> = []
-        let items: Vec<str> = []
+        let reps: Vec<u64> = Vec.with_capacity<u64>(v.len())
+        let defs: Vec<u64> = Vec.with_capacity<u64>(v.len())
+        let items: Vec<str> = Vec.with_capacity<str>(v.len())
         for cell in v {
             if cell is .Some(xs) {
                 if xs.is_empty() { reps.push(0); defs.push(1); continue }
@@ -201,7 +201,7 @@ priv fn write_page(c: Column, codec: i64) -> Vec<u8> fails { Error } {
     put_field_i32(mut page, 3, packed.len().to_i64())
     page.push(12)
     put_varint(mut page, zigzag(5))
-        put_field_i32(mut page, 1, nvals.to_i64())
+    put_field_i32(mut page, 1, nvals.to_i64())
     put_field_i32(mut page, 2, 0)
     put_field_i32(mut page, 3, 3)
     put_field_i32(mut page, 4, 3)
@@ -213,9 +213,9 @@ priv fn write_page(c: Column, codec: i64) -> Vec<u8> fails { Error } {
 
 priv fn write_map_page(c: Column, codec: i64, role: u64) -> Vec<u8> fails { Error } {
     let .Map(v) = c else { fail Error.BadType { name: c.dtype() } }
-    let reps: Vec<u64> = []
-    let defs: Vec<u64> = []
-    let items: Vec<str> = []
+    let reps: Vec<u64> = Vec.with_capacity<u64>(v.len())
+    let defs: Vec<u64> = Vec.with_capacity<u64>(v.len())
+    let items: Vec<str> = Vec.with_capacity<str>(v.len())
     let max_def: u64 = if role == 1 { 2 } else { 3 }
     for cell in v {
         if cell is .Some(pairs) {
