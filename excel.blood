@@ -189,7 +189,8 @@ priv fn sheet_to_frame(xml: str, shared: [str], styles: [bool], date1904: bool, 
         names = ["Unnamed: $i" for i in 0..width]
     }
     let last = if nrows is .Some(n) { std.num.min(rows.len(), start + n) } else { rows.len() }
-    let cols: Vec<Vec<str>> = [[] for _ in 0..width]
+    let n_rows = if last > start { last - start } else { 0 }
+    let cols: Vec<Vec<str>> = [Vec.with_capacity<str>(n_rows) for _ in 0..width]
     let dates: Vec<bool> = [false for _ in 0..width]
     for r in start..last {
         let vals: Vec<str> = ["" for _ in 0..width]
