@@ -139,7 +139,7 @@ pub fn Frame.ewm_std(f: Frame, decay: Decay, adjust: bool = true, ignore_na: boo
 /// Builds a text-typed table from row-major records (`DataFrame.from_records`).
 pub fn from_records(names: [str], records: [Vec<Option<str>>]) -> Frame fails { Error } {
     let k = names.len()
-    let cols: Vec<Vec<Option<str>>> = [[] for _ in 0..k]
+    let cols: Vec<Vec<Option<str>>> = [Vec.with_capacity<Option<str>>(records.len()) for _ in 0..k]
     for rec in records {
         if rec.len() != k { fail Error.BadLength { expected: k, actual: rec.len() } }
         for j in 0..k { cols[j].push(rec[j].clone()) }
@@ -152,7 +152,7 @@ pub fn from_records(names: [str], records: [Vec<Option<str>>]) -> Frame fails { 
 
 /// Exports the table as row-major text records (`DataFrame.to_records`).
 pub fn Frame.to_records(f: Frame) -> Vec<Vec<Option<str>>> {
-    let out: Vec<Vec<Option<str>>> = []
+    let out: Vec<Vec<Option<str>>> = Vec.with_capacity<Vec<Option<str>>>(f.rows)
     for r in 0..f.rows {
         let row: Vec<Option<str>> = [if missing_at(f.cols[k], r) { Option.None } else { Option.Some(text_at(f.cols[k], r)) } for k in 0..f.cols.len()]
         out.push(move row)
@@ -163,15 +163,17 @@ pub fn Frame.to_records(f: Frame) -> Vec<Vec<Option<str>>> {
 /// Stacks numeric columns into long form `(row, column, value)` (`DataFrame.stack`).
 pub fn Frame.stack(f: Frame, dropna: bool = true) -> Frame fails { Error } {
     let num_cols = numeric_names(f)
+    let num_data: Vec<Vec<f64>> = Vec.with_capacity<Vec<f64>>(num_cols.len())
+    for name in num_cols { num_data.push(numbers_of(f.column(name)?)?) }
     let row_ids: Vec<i64> = []
     let col_names: Vec<Option<str>> = []
     let vals: Vec<f64> = []
     for r in 0..f.rows {
-        for name in num_cols {
-            let v = numbers_of(f.column(name)?)?[r]
+        for c in 0..num_cols.len() {
+            let v = num_data[c][r]
             if dropna && v != v { continue }
             row_ids.push(r.to_i64())
-            col_names.push(.Some(name.clone()))
+            col_names.push(.Some(num_cols[c].clone()))
             vals.push(v)
         }
     }
