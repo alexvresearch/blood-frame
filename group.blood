@@ -164,13 +164,12 @@ pub fn Frame.group_by(f: Frame, keys: [str], sort: bool = true, dropna: bool = t
     }
     if sort {
         let heads = pick_rows(f, first).select(keys)?
-        let row = Column.I64([i.to_i64() for i in 0..first.len()])
         let order = [i for i in 0..first.len()]
         for back in 0..keys.len() {
             let c = take_rows(heads.cols[keys.len() - 1 - back], order)
             order = [order[i] for i in order_of(c)]
         }
-        let to: Vec<u64> = [0u64 for _ in 0..row.len()]
+        let to: Vec<u64> = [0u64 for _ in 0..first.len()]
         for i in 0..order.len() { to[order[i]] = i }
         first = [first[i] for i in order]
         for r in 0..f.rows { if ids[r] != NONE { ids[r] = to[ids[r]] } }
