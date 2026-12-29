@@ -152,32 +152,47 @@ priv fn quantile_sorted(v: [f64], q: f64) -> f64 {
     let gap = v[i + 1] - v[i]
     if t >= 0.5 { v[i + 1] - gap * (1.0 - t) } else { v[i] + gap * t }
 }
-/// Sum of `(x - mean) ^ p`, added up carefully.
-priv fn moment(v: [f64], p: u64) -> f64 {
-    let m = mean_of(v)
-    let parts: Vec<f64> = []
-    for x in v { let d = x - m; let k: f64 = 1.0; for _ in 0..p { k = k * d }; parts.push(k) }
-    total(parts)
+/// Sum of `(x - m) ^ p` using Kahan-compensated accumulation.
+priv fn moment_at(v: [f64], m: f64, p: u64) -> f64 {
+    let sum: f64 = 0.0
+    let comp: f64 = 0.0
+    for x in v {
+        let d = x - m
+        let k = if p == 2 { d * d } else if p == 3 { d * d * d } else { let d2 = d * d; d2 * d2 }
+        let t = sum + k
+        let back = t - sum
+        comp = comp + ((sum - (t - back)) + (k - back))
+        sum = t
+    }
+    if (sum + comp).is_finite() { return sum + comp }
+    let plain: f64 = 0.0
+    for x in v {
+        let d = x - m
+        let k = if p == 2 { d * d } else if p == 3 { d * d * d } else { let d2 = d * d; d2 * d2 }
+        plain = plain + k
+    }
+    plain
 }
 /// Whether the values are equal but for rounding, which leaves skew and kurtosis undefined.
-priv fn flat(v: [f64], m2: f64) -> bool {
-    let m = mean_of(v)
-    m2 <= 1e-28 * v.len().to_f64() * m * m
+priv fn flat_at(n: f64, m: f64, m2: f64) -> bool {
+    m2 <= 1e-28 * n * m * m
 }
 priv fn skew_of(v: [f64]) -> f64 {
     if v.len() < 3 { return std.f64.NAN }
     let n = v.len().to_f64()
-    let m2 = moment(v, 2)
-    if flat(v, m2) { return std.f64.NAN }
-    n * (n - 1.0).sqrt() / (n - 2.0) * moment(v, 3) / (m2 * m2.sqrt())
+    let m = mean_of(v)
+    let m2 = moment_at(v, m, 2)
+    if flat_at(n, m, m2) { return std.f64.NAN }
+    n * (n - 1.0).sqrt() / (n - 2.0) * moment_at(v, m, 3) / (m2 * m2.sqrt())
 }
 priv fn kurt_of(v: [f64]) -> f64 {
     if v.len() < 4 { return std.f64.NAN }
     let n = v.len().to_f64()
-    let m2 = moment(v, 2)
-    if flat(v, m2) { return std.f64.NAN }
+    let m = mean_of(v)
+    let m2 = moment_at(v, m, 2)
+    if flat_at(n, m, m2) { return std.f64.NAN }
     let low = (n - 2.0) * (n - 3.0)
-    n * (n + 1.0) * (n - 1.0) * moment(v, 4) / (low * m2 * m2) - 3.0 * (n - 1.0) * (n - 1.0) / low
+    n * (n + 1.0) * (n - 1.0) * moment_at(v, m, 4) / (low * m2 * m2) - 3.0 * (n - 1.0) * (n - 1.0) / low
 }
 
 /// Row of the smallest value, or `None` if nothing is present. The first wins ties.
@@ -224,7 +239,8 @@ pub fn Column.mode(c: Column) -> Column {
     let there = [i for i in 0..c.len() if !missing_at(c, i)]
     let d = take_rows(c, there)
     let codes = codes(d)
-    let firsts = distinct(d)
+    let firsts: Vec<u64> = []
+    for r in 0..codes.len() { if codes[r] == firsts.len() { firsts.push(r) } }
     let n: Vec<u64> = [0u64 for _ in 0..firsts.len()]
     for k in codes { n[k] = n[k] + 1 }
     let most: u64 = 0

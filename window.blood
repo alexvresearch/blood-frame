@@ -175,8 +175,8 @@ priv fn sliding_best(v: [f64], w: u64, least: u64, high: bool) -> Vec<f64> {
 
 /// Quantiles of a window kept in sorted order.
 priv fn sorted_window(v: [f64], w: u64, ahead: u64, least: u64, q: f64) -> Vec<f64> {
-    let held: Vec<f64> = []
-    let out: Vec<f64> = []
+    let held: Vec<f64> = Vec.with_capacity<f64>(std.num.min(w, v.len()) + 1)
+    let out: Vec<f64> = Vec.with_capacity<f64>(v.len())
     let start: u64 = 0
     let end: u64 = 0
     for i in 0..v.len() {
@@ -215,8 +215,9 @@ pub fn Column.ewm_mean(c: Column, decay: Decay, adjust: bool = true, ignore_na: 
     let mean = std.f64.NAN
     let weight: f64 = 1.0
     let seen: u64 = 0
-    let out: Vec<f64> = []
-    for x in numbers_of(c)? {
+    let xs = numbers_of(c)?
+    let out: Vec<f64> = Vec.with_capacity<f64>(xs.len())
+    for x in xs {
         let here = x == x
         if here { seen = seen + 1 }
         if mean == mean {
@@ -243,8 +244,9 @@ pub fn Column.ewm_var(c: Column, decay: Decay, adjust: bool = true, ignore_na: b
     let w1: f64 = 1.0
     let w2: f64 = 1.0
     let seen: u64 = 0
-    let out: Vec<f64> = []
-    for x in numbers_of(c)? {
+    let xs = numbers_of(c)?
+    let out: Vec<f64> = Vec.with_capacity<f64>(xs.len())
+    for x in xs {
         let here = x == x
         if here { seen = seen + 1 }
         if mean == mean {
